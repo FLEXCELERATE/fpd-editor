@@ -14,6 +14,8 @@ jobs:
         permissions:
             contents: write
             pull-requests: write
+            # Marketplace Trusted Publishing exchanges a GitHub OIDC token.
+            id-token: write
 
         steps:
             - uses: actions/checkout@v4
@@ -112,12 +114,12 @@ jobs:
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+            # Trusted Publishing: the Marketplace trusts this workflow, so no
+            # PAT is stored. Uploads the VSIX built above (vsce >= 4.1.1, Node 22).
             - name: Publish to VS Code Marketplace
               if: steps.vsix.outputs.vsix_path && steps.gate.outputs.published == 'false'
               working-directory: packages/vscode-extension
-              run: pnpm exec vsce publish --no-dependencies --skip-license
-              env:
-                  VSCE_PAT: ${{ secrets.VSCE_PAT }}
+              run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "${{ steps.vsix.outputs.vsix_path }}"
 
             - name: Publish to Open VSX Registry
               if: steps.vsix.outputs.vsix_path && steps.gate.outputs.published == 'false' && env.OVSX_PAT != ''
