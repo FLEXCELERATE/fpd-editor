@@ -2,7 +2,7 @@
 
 import { ProcessModel } from './models/processModel';
 import { FpdParser } from './parser/parser';
-import { validateConnections } from './parser/validator';
+import { validateConnections, validateConnectivity } from './parser/validator';
 import { computeLayout, DiagramLayout } from './services/layout';
 import { renderSvg } from './services/svgRenderer';
 import { exportText } from './export/textExporter';
@@ -23,7 +23,7 @@ export class FpdService {
         const parser = new FpdParser(source);
         const model = parser.parse();
 
-        const validationErrors = validateConnections(model);
+        const validationErrors = [...validateConnections(model), ...validateConnectivity(model)];
         if (validationErrors.length > 0) {
             model.warnings.push(...validationErrors);
         }
@@ -97,7 +97,7 @@ export class FpdService {
             source = content;
         }
 
-        const validationErrors = validateConnections(model);
+        const validationErrors = [...validateConnections(model), ...validateConnectivity(model)];
         if (validationErrors.length > 0) {
             model.warnings.push(...validationErrors);
         }

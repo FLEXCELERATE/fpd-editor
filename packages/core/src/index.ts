@@ -26,7 +26,7 @@ export { TokenType } from './parser/syntax';
 export type { Token } from './parser/lexer';
 export { Lexer, LexerError } from './parser/lexer';
 export { FpdParser, ParseError } from './parser/parser';
-export { validateConnections } from './parser/validator';
+export { validateConnections, validateConnectivity } from './parser/validator';
 
 // Layout
 export type {
