@@ -7,6 +7,7 @@ import {
     FlowType,
     Identification,
     LayoutPoint,
+    ModelLayout,
     ProcessOperator,
     State,
     StatePlacement,
@@ -50,7 +51,8 @@ const OPERATOR_TEXT: ReadonlyMap<TokenType, string> = new Map([
  * `ordinal` (`#2`) names one of several systems or connections written alike.
  */
 type LayoutEntry =
-    | { kind: 'element'; id: string; numbers: number[]; line: number }
+    | { kind: 'element'; id: string; level?: string; numbers: number[]; line: number }
+    | { kind: 'level'; id: string; line: number }
     | { kind: 'system'; label: string; ordinal?: number; numbers: number[]; line: number }
     | { kind: 'connection'; key: string; ordinal?: number; numbers: number[]; line: number };
 
@@ -75,6 +77,8 @@ export class FpdParser {
     private currentSystemId: string | null = null;
     private systemCounter = 0;
     private layoutEntries: LayoutEntry[] = [];
+    /** The sub-process whose `O1 { … }` section of the layout block is being read. */
+    private layoutLevel: string | undefined;
 
     constructor(source: string) {
         this.source = source;
@@ -238,6 +242,10 @@ export class FpdParser {
      *     system "Fabrication" 350,50 650,700 system limit: x,y width,height
      *     P1 --> PO1 675,75 675,360           connection: every point of its path
      *     system "Cell" #2 900,50 300,300     the second system of that name
+     *     O1 {                                the sub-process of operator O1:
+     *       O1 350,50 650,700                   its frame
+     *       P1 400,25 50,50                     an element in that drawing
+     *     }
      *
      * Commas are optional. Systems of the same name and connections written
      * alike are taken in their order in the document; `#n` names the n-th one
@@ -328,12 +336,41 @@ export class FpdParser {
             return;
         }
 
+        if (this.check(TokenType.LBRACE)) {
+            this.parseLayoutLevel(first.value, line);
+            return;
+        }
+
         this.layoutEntries.push({
             kind: 'element',
             id: first.value,
+            level: this.layoutLevel,
             numbers: this.readNumbers(),
             line,
         });
+    }
+
+    /** `O1 { … }` in the layout block: the drawing of O1's sub-process. */
+    private parseLayoutLevel(operatorId: string, line: number): void {
+        this.advance(); // consume '{'
+        this.layoutEntries.push({ kind: 'level', id: operatorId, line });
+        const outer = this.layoutLevel;
+        this.layoutLevel = operatorId;
+        this.skipTrivial();
+        while (
+            !this.check(TokenType.RBRACE) &&
+            !this.check(TokenType.EOF) &&
+            !this.check(TokenType.END_FPD)
+        ) {
+            this.parseLayoutEntry();
+            this.skipTrivial();
+        }
+        if (this.check(TokenType.RBRACE)) {
+            this.advance();
+        } else {
+            this.model.errors.push(`Line ${line}: Missing '}' for '${operatorId}' in layout`);
+        }
+        this.layoutLevel = outer;
     }
 
     private readOrdinal(): number | undefined {
@@ -365,7 +402,10 @@ export class FpdParser {
         }
         const layout = createModelLayout();
 
-        const toBounds = (entry: LayoutEntry, what: string): Bounds | undefined => {
+        const toBounds = (
+            entry: { numbers: number[]; line: number },
+            what: string,
+        ): Bounds | undefined => {
             const n = entry.numbers;
             if (n.length !== 4 || n[2] <= 0 || n[3] <= 0) {
                 this.model.errors.push(
@@ -417,16 +457,73 @@ export class FpdParser {
             else systemIds.set(sl.label, [sl.id]);
         }
 
+        // Each sub-process is a drawing of its own, with its own part of the layout.
+        const subProcesses = new Set((this.model.subProcesses ?? []).map((s) => s.operatorId));
+        const home = new Map<string, string | undefined>();
+        const stateIds = new Set<string>();
+        for (const s of this.model.states) {
+            home.set(s.id, s.systemId);
+            stateIds.add(s.id);
+        }
+        for (const po of this.model.processOperators) home.set(po.id, po.systemId);
+        for (const tr of this.model.technicalResources) home.set(tr.id, tr.systemId);
+        const connectionLevel = new Map<string, string | undefined>();
+        for (const c of [...this.model.flows, ...this.model.usages]) {
+            connectionLevel.set(
+                c.id,
+                c.systemId !== undefined && subProcesses.has(c.systemId) ? c.systemId : undefined,
+            );
+        }
+        const part = (level: string | undefined): ModelLayout => {
+            if (level === undefined) return layout;
+            const levels = (layout.levels ??= {});
+            return (levels[level] ??= createModelLayout());
+        };
+
         for (const entry of this.layoutEntries) {
-            if (entry.kind === 'element') {
+            if (entry.kind === 'level') {
+                if (!subProcesses.has(entry.id)) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: '${entry.id}' has no sub-process to lay out`,
+                    );
+                }
+            } else if (entry.kind === 'element') {
                 if (!this.elementIds.has(entry.id)) {
                     this.model.errors.push(
                         `Line ${entry.line}: Element '${entry.id}' is not defined`,
                     );
                     continue;
                 }
+                const level = entry.level;
+                if (level !== undefined && !subProcesses.has(level)) {
+                    continue; // reported with the section it stands in
+                }
+                // In its own section, the operator's entry is the frame.
+                if (level !== undefined && entry.id === level) {
+                    const frame = toBounds(entry, `The frame of '${entry.id}'`);
+                    if (frame) part(level).systems[level] = frame;
+                    continue;
+                }
+                const declaredIn = home.get(entry.id);
+                const inner =
+                    declaredIn !== undefined && subProcesses.has(declaredIn)
+                        ? declaredIn
+                        : undefined;
+                // An element is drawn where it is declared; a state also in the
+                // sub-processes that use it from outside.
+                const fits = inner === level || (level !== undefined && stateIds.has(entry.id));
+                if (!fits) {
+                    this.model.errors.push(
+                        inner !== undefined
+                            ? `Line ${entry.line}: Element '${entry.id}' belongs to the sub-process ` +
+                                  `of '${inner}'; its entry goes into '${inner} { … }'`
+                            : `Line ${entry.line}: Element '${entry.id}' is not part of the ` +
+                                  `sub-process of '${level}'`,
+                    );
+                    continue;
+                }
                 const bounds = toBounds(entry, `Element '${entry.id}'`);
-                if (bounds) layout.elements[entry.id] = bounds;
+                if (bounds) part(level).elements[entry.id] = bounds;
             } else if (entry.kind === 'system') {
                 const id = claim(systemIds.get(entry.label), entry.ordinal);
                 if (id === undefined) {
@@ -456,7 +553,7 @@ export class FpdParser {
                 for (let i = 0; i < n.length; i += 2) {
                     points.push([n[i], n[i + 1]]);
                 }
-                layout.connections[id] = points;
+                part(connectionLevel.get(id)).connections[id] = points;
             }
         }
 

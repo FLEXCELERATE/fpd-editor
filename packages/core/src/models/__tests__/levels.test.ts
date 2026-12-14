@@ -4,6 +4,10 @@ import { exportText } from '../../export/textExporter';
 import { computeLayout } from '../../services/layout';
 import { validateModel } from '../../parser/validator';
 import { FpdService } from '../../fpdService';
+import { computeRouting } from '../../services/routing';
+import { createModelLayout } from '../fpdModel';
+import type { ModelLayout } from '../fpdModel';
+import type { DiagramLayout } from '../../services/layout';
 import { boundaryStates, interfaceOf, isDecomposed, levelOf, topLevel } from '../levels';
 
 const DECOMPOSED = [
@@ -263,5 +267,142 @@ describe('sub-process rules', () => {
         expect(problems).toEqual([
             "Line 7: 'T' is declared outside 'O1'; inside 'O1' only the states it consumes or produces can be used",
         ]);
+    });
+});
+
+describe('layout of a sub-process', () => {
+    const model = parse(DECOMPOSED);
+
+    it('places the boundary states on the frame, by our placement rule', () => {
+        const diagram = computeLayout(levelOf(model, 'O1')!);
+        const frame = diagram.systemLimits[0];
+        const el = (id: string) => diagram.elements.find((e) => e.id === id)!;
+        const centre = (id: string) => ({
+            x: el(id).x + el(id).width / 2,
+            y: el(id).y + el(id).height / 2,
+        });
+        // Product in: top edge. Product out: bottom edge. Information in: left edge.
+        expect(centre('P1').y).toBeCloseTo(frame.y, 1);
+        expect(centre('P7').y).toBeCloseTo(frame.y + frame.height, 1);
+        expect(centre('I1').x).toBeCloseTo(frame.x, 1);
+        // What is declared inside lies inside.
+        expect(el('Z1').y).toBeGreaterThan(frame.y);
+        expect(el('Z1').y + el('Z1').height).toBeLessThan(frame.y + frame.height);
+    });
+
+    const pinned = (source: string, ...layout: string[]) =>
+        parse(source.replace('@endfpd', ['layout {', ...layout, '}', '@endfpd'].join('\n')));
+
+    it('reads a section per sub-process from the layout block', () => {
+        const m = pinned(
+            DECOMPOSED,
+            '  P1 100,25 50,50',
+            '  O1 {',
+            '    O1 350,50 650,700',
+            '    P1 400,25 50,50',
+            '    Z1 500,300 50,50',
+            '    P1 --> O1a 425,75 425,200',
+            '    O1b {',
+            '      Z1 40,40 50,50',
+            '    }',
+            '  }',
+        );
+        expect(m.errors).toEqual([]);
+        // The same state has a place on each level.
+        expect(m.layout!.elements['P1']).toEqual({ x: 100, y: 25, width: 50, height: 50 });
+        const level = m.layout!.levels!['O1'];
+        expect(level.systems['O1']).toEqual({ x: 350, y: 50, width: 650, height: 700 });
+        expect(level.elements['P1']).toEqual({ x: 400, y: 25, width: 50, height: 50 });
+        expect(level.elements['Z1']).toEqual({ x: 500, y: 300, width: 50, height: 50 });
+        expect(Object.values(level.connections)).toEqual([
+            [
+                [425, 75],
+                [425, 200],
+            ],
+        ]);
+        expect(m.layout!.levels!['O1b'].elements['Z1']).toEqual({
+            x: 40,
+            y: 40,
+            width: 50,
+            height: 50,
+        });
+
+        // The drawing of the level uses them; the top level is not affected.
+        const diagram = computeLayout(levelOf(m, 'O1')!);
+        expect(diagram.systemLimits[0]).toMatchObject({ x: 350, y: 50, width: 650, height: 700 });
+        expect(diagram.elements.find((e) => e.id === 'P1')).toMatchObject({ x: 400, y: 25 });
+        expect(computeLayout(m).elements.find((e) => e.id === 'P1')).toMatchObject({
+            x: 100,
+            y: 25,
+        });
+    });
+
+    it('reports entries that stand in the wrong place', () => {
+        const errors = (...layout: string[]) => pinned(DECOMPOSED, ...layout).errors;
+        expect(errors('  Z1 10,10 50,50')).toEqual([
+            "Line 36: Element 'Z1' belongs to the sub-process of 'O1'; its entry goes into 'O1 { … }'",
+        ]);
+        expect(errors('  O1 {', '    O2 10,10 50,50', '  }')).toEqual([
+            "Line 37: Element 'O2' is not part of the sub-process of 'O1'",
+        ]);
+        expect(errors('  O2 {', '    P7 10,10 50,50', '  }')).toEqual([
+            "Line 36: 'O2' has no sub-process to lay out",
+        ]);
+        expect(errors('  O1 {', '    O1 10,10 0,50', '  }')).toEqual([
+            "Line 37: The frame of 'O1' needs x,y and a positive width,height",
+        ]);
+        expect(
+            parse(DECOMPOSED.replace('@endfpd', 'layout {\n  O1 {\n    Z1 1,1 5,5\n@endfpd'))
+                .errors,
+        ).toEqual([
+            "Line 36: Missing '}' for 'O1' in layout",
+            "Line 35: Missing '}' for layout block",
+        ]);
+    });
+
+    it('keeps every level of a fully pinned drawing through the text', () => {
+        // Pin everything as it is drawn, on every level.
+        const pin = (diagram: DiagramLayout, frameId?: string): ModelLayout => {
+            const part = createModelLayout();
+            for (const e of diagram.elements) {
+                part.elements[e.id] = { x: e.x, y: e.y, width: e.width, height: e.height };
+            }
+            for (const sl of diagram.systemLimits) {
+                part.systems[frameId ?? sl.id] = {
+                    x: sl.x,
+                    y: sl.y,
+                    width: sl.width,
+                    height: sl.height,
+                };
+            }
+            for (const r of computeRouting(diagram.elements, diagram.connections)) {
+                part.connections[r.conn.id] = r.points.map(([x, y]) => [x, y]);
+            }
+            return part;
+        };
+        const drawn = parse(DECOMPOSED);
+        const layout = pin(computeLayout(drawn));
+        layout.levels = {
+            O1: pin(computeLayout(levelOf(drawn, 'O1')!), 'O1'),
+            O1b: pin(computeLayout(levelOf(drawn, 'O1b')!), 'O1b'),
+        };
+        drawn.layout = layout;
+
+        const text = exportText(drawn);
+        expect(text).toContain('\n  O1 {\n    O1 ');
+        expect(text).toContain('\n    O1b {\n      O1b ');
+        const again = parse(text);
+        expect(again.errors).toEqual([]);
+        expect(exportText(again)).toBe(text);
+
+        // Same drawings as before, on each level.
+        const boxes = (d: DiagramLayout) =>
+            d.elements.map((e) => [e.id, Math.round(e.x), Math.round(e.y)]).sort();
+        expect(boxes(computeLayout(again))).toEqual(boxes(computeLayout(parse(DECOMPOSED))));
+        for (const id of ['O1', 'O1b']) {
+            expect(boxes(computeLayout(levelOf(again, id)!))).toEqual(
+                boxes(computeLayout(levelOf(parse(DECOMPOSED), id)!)),
+            );
+        }
     });
 });

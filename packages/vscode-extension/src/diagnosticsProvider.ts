@@ -29,6 +29,7 @@ export class FpdDiagnosticsProvider {
 
         let inFpdBlock = false;
         let inLayoutBlock = false;
+        let layoutDepth = 0;
         let hasStartFpd = false;
         let systemDepth = 0;
         let currentSystemId: string | null = null;
@@ -95,8 +96,15 @@ export class FpdDiagnosticsProvider {
             // like declarations and connections followed by coordinates, so they
             // are skipped here rather than run through the checks below.
             if (inLayoutBlock) {
-                if (line === '}') {
-                    inLayoutBlock = false;
+                // Sections for sub-processes (`O1 { … }`) nest inside the block.
+                if (line.endsWith('{')) {
+                    layoutDepth++;
+                } else if (line === '}') {
+                    if (layoutDepth > 0) {
+                        layoutDepth--;
+                    } else {
+                        inLayoutBlock = false;
+                    }
                 }
                 continue;
             }

@@ -102,6 +102,12 @@ export interface ModelLayout {
     systems: Record<string, Bounds>;
     /** Flow or usage id -> full path, first point at the source, last at the target. */
     connections: Record<string, LayoutPoint[]>;
+    /**
+     * Operator id -> geometry of its sub-process, which is a drawing of its own.
+     * A boundary state has a place on every level it appears on; the frame of
+     * the sub-process is `systems[operatorId]` in here.
+     */
+    levels?: Record<string, ModelLayout>;
 }
 
 export function createModelLayout(): ModelLayout {

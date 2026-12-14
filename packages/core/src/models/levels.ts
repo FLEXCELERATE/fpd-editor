@@ -125,6 +125,7 @@ export function levelOf(model: ProcessModel, operatorId: string): ProcessModel |
         flows: model.flows.filter(inside),
         usages: model.usages.filter(inside),
         subProcesses: undefined,
+        layout: model.layout?.levels?.[operatorId],
         errors: [],
         warnings: [],
     };
