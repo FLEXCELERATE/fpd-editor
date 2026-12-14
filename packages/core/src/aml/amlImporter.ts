@@ -3,7 +3,8 @@
  * (CAEX 3.0), as written by the AutomationML Editor with its FPD plugin, by
  * the fpb-aml-mapper, and by this editor's own exporter.
  *
- * Every FPD_Process becomes a `system` block. What the FPD text cannot hold yet
+ * Every FPD_Process becomes a `system` block, except the one this editor's
+ * exporter writes around elements that stand outside every system. What the FPD text cannot hold yet
  * is reported as a warning instead of being dropped silently: decomposition
  * (a process that details an operator) and characteristics.
  *
@@ -18,7 +19,12 @@ import { ProcessModel, createProcessModel } from '../models/processModel';
 import { exportText } from '../export/textExporter';
 import { KEYWORDS } from '../parser/syntax';
 import { XmlElement, parseXml, findChildren } from '../xml/miniXml';
-import { AML_ORIGIN_ID, CROSS_FLOW_ATTRIBUTE, PLACEMENT_ATTRIBUTE } from './amlExporter';
+import {
+    AML_ORIGIN_ID,
+    CROSS_FLOW_ATTRIBUTE,
+    NO_SYSTEM_ATTRIBUTE,
+    PLACEMENT_ATTRIBUTE,
+} from './amlExporter';
 import { normalizeAmlId } from './amlIds';
 
 type ElementKind = 'state' | 'processOperator' | 'technicalResource';
@@ -172,11 +178,14 @@ interface ImportedElement {
     /** refObj of a state: the object this state is another view of. */
     refObj: string;
     /** Our own note on that reference: direction and drawn line of the flow. */
-    crossFlow?: { outgoing: boolean; order?: number; path: LayoutPoint[] };
+    crossFlow?: { outgoing: boolean; order?: number; flowType: FlowType; path: LayoutPoint[] };
 }
 
+const FLOW_TYPES: ReadonlySet<string> = new Set(['flow', 'parallelFlow', 'alternativeFlow']);
+
 interface ImportedProcess {
-    systemId: string;
+    /** Undefined for the elements that stand outside every system. */
+    systemId: string | undefined;
     name: string;
     isSubProcess: boolean;
     /** AML id of the process operator a sub-process details. */
@@ -307,9 +316,13 @@ export function importAml(content: string): {
             return shortName;
         }
         if (useShortNames) {
-            const base = `${shortName}_${copyIn!.replace(/[^\p{L}0-9_]/gu, '_')}`;
+            // The short name of a copy was not checked above: make an identifier
+            // of it, whatever it is, so the search below always ends.
+            const clean = (text: string): string => text.replace(/[^\p{L}0-9_]/gu, '_');
+            const stem = clean(shortName) || prefix;
+            const base = `${/^[\p{L}_]/u.test(stem) ? '' : '_'}${stem}_${clean(copyIn!)}`;
             let id = base;
-            for (let n = 2; usedIds.has(id) || !isIdentifier(id); n++) id = `${base}_${n}`;
+            for (let n = 2; usedIds.has(id) || KEYWORDS.has(id); n++) id = `${base}_${n}`;
             usedIds.add(id);
             return id;
         }
@@ -324,12 +337,16 @@ export function importAml(content: string): {
     let withCharacteristics = 0;
     const subProcessNames: string[] = [];
 
-    processNodes.forEach((processNode, index) => {
+    let systemCount = 0;
+    for (const processNode of processNodes) {
         const name = cleanLabel(processNode.attrs['Name'] ?? '') || 'Process';
+        const isSubProcess = isSubProcessNode(processNode);
+        const outsideSystems =
+            !isSubProcess && valueOf(attributeOf(processNode, NO_SYSTEM_ATTRIBUTE)) === 'true';
         const process: ImportedProcess = {
-            systemId: `system_${index + 1}`,
+            systemId: outsideSystems ? undefined : `system_${++systemCount}`,
             name,
-            isSubProcess: isSubProcessNode(processNode),
+            isSubProcess,
             details: normalizeAmlId(valueOf(attributeOf(processNode, 'refObj'))),
             elements: [],
             paths: new Map(),
@@ -339,16 +356,20 @@ export function importAml(content: string): {
         if (process.isSubProcess) {
             subProcessNames.push(name);
         }
-        model.systemLimits.push({
-            id: process.systemId,
-            identification: { uniqueIdent: process.systemId, longName: name },
-            label: name,
-        });
+        if (process.systemId !== undefined) {
+            model.systemLimits.push({
+                id: process.systemId,
+                identification: { uniqueIdent: process.systemId, longName: name },
+                label: name,
+            });
+        }
 
         for (const ie of findChildren(processNode, 'InternalElement')) {
             const cls = fpdClass(ie);
             if (cls === 'FPD_SystemLimit') {
-                process.limitBounds ??= boundsOf(ie);
+                if (process.systemId !== undefined) {
+                    process.limitBounds ??= boundsOf(ie);
+                }
                 continue;
             }
             if (cls === undefined || cls === 'FPD_Process') {
@@ -419,9 +440,11 @@ export function importAml(content: string): {
             const crossFlow = attributeOf(ie, CROSS_FLOW_ATTRIBUTE);
             const direction = valueOf(crossFlow);
             if (crossFlow && (direction === 'incoming' || direction === 'outgoing')) {
+                const flowType = valueOf(attributeOf(crossFlow, 'Type'));
                 element.crossFlow = {
                     outgoing: direction === 'outgoing',
                     order: numberOf(attributeOf(crossFlow, 'Order')),
+                    flowType: FLOW_TYPES.has(flowType) ? (flowType as FlowType) : 'flow',
                     path: numbered(crossFlow, 'Point_'),
                 };
             }
@@ -450,7 +473,7 @@ export function importAml(content: string): {
                 });
             }
         }
-    });
+    }
 
     // --- Connections ---
     let flowCount = 0;
@@ -553,7 +576,7 @@ export function importAml(content: string): {
     }
 
     // --- The same state in two processes (refObj) becomes a cross-system flow ---
-    const crossPaths = new Map<string, LayoutPoint[]>();
+    const crossPaths = new Map<string, { path: LayoutPoint[]; ends: ImportedProcess[] }>();
     const hasIncoming = new Set(model.flows.map((f) => f.targetRef));
     const hasOutgoing = new Set(model.flows.map((f) => f.sourceRef));
     const inside = new Set(model.flows.map((f) => `${f.sourceRef}>${f.targetRef}`));
@@ -565,7 +588,9 @@ export function importAml(content: string): {
         sourceRef: string;
         targetRef: string;
         order?: number;
+        flowType: FlowType;
         path?: LayoutPoint[];
+        ends: ImportedProcess[];
     }[] = [];
     for (const process of processes) {
         for (const element of process.elements) {
@@ -593,7 +618,9 @@ export function importAml(content: string): {
                 sourceRef,
                 targetRef,
                 order: element.crossFlow?.order,
+                flowType: element.crossFlow?.flowType ?? 'flow',
                 path: element.crossFlow?.path,
+                ends: [process, origin.process],
             });
         }
     }
@@ -606,10 +633,10 @@ export function importAml(content: string): {
             rank(a.targetRef) - rank(b.targetRef) ||
             rank(a.sourceRef) - rank(b.sourceRef),
     );
-    for (const { sourceRef, targetRef, path } of crossing) {
+    for (const { sourceRef, targetRef, flowType, path, ends } of crossing) {
         const id = `flow_${++flowCount}`;
-        if (path && path.length >= 2) crossPaths.set(id, path);
-        model.flows.push({ id, sourceRef, targetRef, flowType: 'flow' });
+        if (path && path.length >= 2) crossPaths.set(id, { path, ends });
+        model.flows.push({ id, sourceRef, targetRef, flowType });
     }
 
     // --- Geometry: only when the document places everything ---
@@ -671,7 +698,7 @@ export function importAml(content: string): {
             }
 
             const move = (b: Bounds): Bounds => ({ ...b, x: b.x + dx, y: b.y + dy });
-            if (process.limitBounds) {
+            if (process.limitBounds && process.systemId !== undefined) {
                 layout.systems[process.systemId] = move(process.limitBounds);
             }
             for (const el of process.elements) {
@@ -681,9 +708,10 @@ export function importAml(content: string): {
                 layout.connections[id] = path.map(([x, y]) => [x + dx, y + dy] as LayoutPoint);
             }
         });
-        // Lines between processes only make sense where nothing was moved.
-        if (sharedSurface) {
-            for (const [id, path] of crossPaths) layout.connections[id] = path;
+        // A line between two processes only makes sense where neither was moved;
+        // otherwise it is routed anew.
+        for (const [id, { path, ends }] of crossPaths) {
+            if (ends.every(stays)) layout.connections[id] = path;
         }
         model.layout = layout;
     }

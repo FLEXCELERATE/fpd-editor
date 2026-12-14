@@ -56,6 +56,7 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
     try {
         const service = stateManager.getService();
         let data: Uint8Array | string;
+        let warnings: string[] = [];
 
         switch (format) {
             case 'svg':
@@ -68,7 +69,7 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
                 data = service.exportXml(source);
                 break;
             case 'aml':
-                data = service.exportAml(source, path.basename(saveUri.fsPath));
+                ({ xml: data, warnings } = service.buildAml(source, path.basename(saveUri.fsPath)));
                 break;
             case 'text':
                 data = service.exportText(source);
@@ -81,9 +82,17 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
             fs.writeFileSync(saveUri.fsPath, Buffer.from(data));
         }
 
-        vscode.window.showInformationMessage(
-            `Exported ${info.label}: ${path.basename(saveUri.fsPath)}`,
-        );
+        if (warnings.length > 0) {
+            // The file is written, but without what the format cannot express.
+            for (const w of warnings) outputChannel?.appendLine(`Export warning: ${w}`);
+            vscode.window.showWarningMessage(
+                `Exported ${info.label}: ${path.basename(saveUri.fsPath)}, with ${warnings.length} warning(s). ${warnings.join(' ')}`,
+            );
+        } else {
+            vscode.window.showInformationMessage(
+                `Exported ${info.label}: ${path.basename(saveUri.fsPath)}`,
+            );
+        }
     } catch (error) {
         const raw = error instanceof Error ? error.message : String(error);
         // Sanitize: strip file paths and internal details

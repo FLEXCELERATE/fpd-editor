@@ -71,10 +71,18 @@ export const PLACEMENT_ATTRIBUTE = 'FPDEditor_Placement';
  * the reference stands for. `refObj` says that two states are the same object,
  * not which way it goes, and a reference has no port to carry a path. The value
  * is `incoming` or `outgoing` as seen from this state. `Order` is the flow's
- * place among the flows between systems; the points of the drawn line follow as
+ * place among the flows between systems; `Type` is its kind where it is a
+ * parallel or an alternative flow; the points of the drawn line follow as
  * `Point_n`, from the flow's source to its target.
  */
 export const CROSS_FLOW_ATTRIBUTE = 'FPDEditor_Flow';
+
+/**
+ * Attribute of our own on the process that collects the elements standing
+ * outside every system. AutomationML needs a process around them; the FPD text
+ * has none, and the import must not turn that process into a system.
+ */
+export const NO_SYSTEM_ATTRIBUTE = 'FPDEditor_NoSystem';
 
 const SUC = 'VDI_FPD_SystemUnitClassLib';
 const ROLE = 'VDI_FPD_RoleClassLib';
@@ -460,6 +468,9 @@ export function buildAml(
         }
 
         const children: Node[] = [reference('refObj', 'refAbstractObj')];
+        if (proc.limit === undefined) {
+            children.push(attribute(NO_SYSTEM_ATTRIBUTE, 'xs:boolean', undefined, 'true'));
+        }
 
         // System limit
         const limitId = guid('systemLimit', systemKey(proc.system));
@@ -522,6 +533,16 @@ export function buildAml(
                             same.outgoing ? 'outgoing' : 'incoming',
                             [
                                 attribute('Order', 'xs:int', undefined, String(same.order)),
+                                ...(same.flow.flowType && same.flow.flowType !== 'flow'
+                                    ? [
+                                          attribute(
+                                              'Type',
+                                              'xs:string',
+                                              undefined,
+                                              same.flow.flowType,
+                                          ),
+                                      ]
+                                    : []),
                                 ...(paths.get(same.flow.id) ?? []).map((p, i) =>
                                     attribute(
                                         `Point_${i + 1}`,

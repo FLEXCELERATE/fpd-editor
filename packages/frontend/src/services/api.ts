@@ -21,6 +21,8 @@ interface ImportResponse {
     source: string;
     model: ProcessModel;
     diagram: unknown;
+    /** What the imported file held that could not be taken over. */
+    importWarnings: string[];
 }
 
 export async function parseSource(source: string): Promise<ParseResponse> {
@@ -36,8 +38,13 @@ export async function exportXml(source: string): Promise<Blob> {
     return new Blob([service.exportXml(source)], { type: 'application/xml' });
 }
 
-export async function exportAml(source: string, fileName?: string): Promise<Blob> {
-    return new Blob([service.exportAml(source, fileName)], { type: 'application/xml' });
+/** The AutomationML document, and warnings about what it could not take. */
+export async function exportAml(
+    source: string,
+    fileName?: string,
+): Promise<{ blob: Blob; warnings: string[] }> {
+    const { xml, warnings } = service.buildAml(source, fileName);
+    return { blob: new Blob([xml], { type: 'application/xml' }), warnings };
 }
 
 export async function exportText(source: string): Promise<Blob> {
@@ -45,8 +52,8 @@ export async function exportText(source: string): Promise<Blob> {
 }
 
 export async function importFile(content: string, filename: string): Promise<ImportResponse> {
-    const { model, diagram, source } = service.importFile(content, filename);
-    return { source, model: model as ProcessModel, diagram };
+    const { model, diagram, source, importWarnings } = service.importFile(content, filename);
+    return { source, model: model as ProcessModel, diagram, importWarnings };
 }
 
 /** Trigger a file download from a Blob. */

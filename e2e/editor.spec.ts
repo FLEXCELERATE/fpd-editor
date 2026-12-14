@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -332,4 +333,66 @@ test('a model survives AutomationML export and import, twice', async ({ page }) 
     const aml3 = await exportThroughMenu(page, 'AutomationML');
     expect(text2).toBe(text1);
     expect(undated(aml3)).toBe(undated(aml2));
+});
+
+// ---- 11. AutomationML: what was left out is said ----
+
+test('AutomationML import and export say what they left out', async ({ page }) => {
+    // A file with a sub-process and characteristics, neither of which the text holds.
+    const decomposed = readFileSync(
+        'packages/core/src/aml/__tests__/fixtures/editor-decomposition.aml',
+    );
+    const importThroughToolbar = async (name: string, buffer: Buffer): Promise<void> => {
+        const [fileChooser] = await Promise.all([
+            page.waitForEvent('filechooser'),
+            page.locator('button[aria-label="Import FPD or XML file"]').click(),
+        ]);
+        await fileChooser.setFiles({ name, mimeType: 'text/plain', buffer });
+        await waitForDiagram(page);
+    };
+    const note = page.getByText('Decomposition is not supported yet');
+
+    await importThroughToolbar('decomposed.aml', decomposed);
+    await expect(page.locator('.error-panel--warning')).toContainText(
+        'Decomposition is not supported yet',
+    );
+
+    // Four flows between two systems: the fourth has no place in AutomationML.
+    const crossed = Buffer.from(
+        [
+            '@startfpd',
+            'system "A" {',
+            '  product P1 "a"',
+            '  product P3 "c"',
+            '  process_operator PO1 "x"',
+            '  PO1 --> P1',
+            '  PO1 --> P3',
+            '}',
+            'system "B" {',
+            '  product P2 "b"',
+            '  product P4 "d"',
+            '  process_operator PO2 "y"',
+            '  P2 --> PO2',
+            '  P4 --> PO2',
+            '}',
+            'P1 --> P2',
+            'P3 --> P2',
+            'P1 --> P4',
+            'P3 --> P4',
+            '@endfpd',
+        ].join('\n'),
+    );
+    await importThroughToolbar('crossed.fpd', crossed);
+    await expect(page.locator('[data-element-id="PO2"]').first()).toBeAttached();
+    // The note on the imported file belongs to that file's text and goes with it.
+    await expect(note).toHaveCount(0);
+    await page.locator('button[aria-label="Export diagram"]').click();
+    await page.locator('ul[role="menu"]').waitFor({ state: 'visible' });
+    await Promise.all([
+        page.waitForEvent('download', { timeout: 10_000 }),
+        page.locator('li[role="menuitem"] >> text=AutomationML').click(),
+    ]);
+    await expect(page.locator('.toast--warning')).toContainText(
+        "Flow 'P3' to 'P4' is not exported",
+    );
 });

@@ -19,6 +19,7 @@ export async function importRouter(app: FastifyInstance) {
                 model: result.model,
                 diagram: result.diagram,
                 source: result.source,
+                importWarnings: result.importWarnings,
             };
         } catch (err) {
             request.log.error(err);

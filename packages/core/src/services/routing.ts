@@ -428,9 +428,15 @@ export interface ContentBounds {
     height: number;
 }
 
+/**
+ * @param connections - Their pinned paths count as content: a line the document
+ *   draws outside the elements must not be cut off. Routed lines stay within
+ *   the margin and need no room of their own.
+ */
 export function computeContentBounds(
     elements: LayoutElement[],
     systemLimits: SystemLimitRect[],
+    connections: ReadonlyArray<{ waypoints?: Array<[number, number]> }> = [],
 ): ContentBounds {
     const allX: number[] = [];
     const allY: number[] = [];
@@ -461,6 +467,15 @@ export function computeContentBounds(
 
     if (allX.length === 0) {
         return { x: 0, y: 0, width: 800, height: 600 };
+    }
+
+    for (const conn of connections) {
+        for (const [x, y] of conn.waypoints ?? []) {
+            allX.push(x);
+            allRight.push(x);
+            allY.push(y);
+            allBottom.push(y);
+        }
     }
 
     const margin = 50;

@@ -71,12 +71,17 @@ export function ExportMenu({ getSvgElement, processTitle }: ExportMenuProps) {
                     // XML, AutomationML and text export through the core service
                     if (!source.trim()) return;
                     const fname = baseFilename + FORMAT_EXTENSIONS[format];
-                    const blob =
-                        format === 'xml'
-                            ? await exportXml(source)
-                            : format === 'aml'
-                              ? await exportAml(source, fname)
-                              : await exportText(source);
+                    let blob: Blob;
+                    if (format === 'aml') {
+                        const aml = await exportAml(source, fname);
+                        blob = aml.blob;
+                        // The file is written without what AutomationML cannot
+                        // express; say so instead of leaving it out silently.
+                        aml.warnings.forEach((w) => showToast(w, 'warning'));
+                    } else {
+                        blob =
+                            format === 'xml' ? await exportXml(source) : await exportText(source);
+                    }
                     downloadBlob(blob, fname);
                 }
             } catch (err) {

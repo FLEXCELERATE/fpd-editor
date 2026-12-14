@@ -607,3 +607,182 @@ describe('AutomationML import', () => {
         expect(Date.now() - started).toBeLessThan(2000);
     });
 });
+
+describe('AutomationML: what must not get lost or stuck', () => {
+    const wrap = (lines: string[]): string => ['@startfpd', ...lines, '@endfpd'].join('\n');
+
+    it('ends on a sub-process whose boundary state has a short name that is no identifier', () => {
+        // The copies of the parent's states carry the parent's short names; the
+        // id of a copy is built from it whatever it looks like.
+        const shortNameOfCopy = (value: string): string => {
+            const aml = fixture('editor-loose-decomposition.aml');
+            // The sub-process stands first in this file.
+            const copy = aml.indexOf('<Value>P7</Value>');
+            expect(copy).toBeLessThan(aml.lastIndexOf('<Value>P7</Value>'));
+            return aml.slice(0, copy) + `<Value>${value}</Value>` + aml.slice(copy + 17);
+        };
+        for (const [shortName, id] of [
+            ['P-7', 'P_7_O1'],
+            ['7', '_7_O1'],
+            ['', 'P_O1'],
+        ]) {
+            const { model, source } = importAml(shortNameOfCopy(shortName));
+            expect(model.states.map((s) => s.id)).toContain(id);
+            expect(svc.parse(source).model.errors).toEqual([]);
+        }
+    });
+
+    const CROSS = wrap([
+        'title "Cross"',
+        'system "A" {',
+        '  product P1 "a"',
+        '  product P3 "c"',
+        '  process_operator PO1 "x"',
+        '  PO1 --> P1',
+        '  PO1 --> P3',
+        '}',
+        'system "B" {',
+        '  product P2 "b"',
+        '  product P4 "d"',
+        '  process_operator PO2 "y"',
+        '  P2 --> PO2',
+        '  P4 --> PO2',
+        '}',
+        'P1 ==> P2',
+        'P3 -.-> P4',
+    ]);
+
+    it('keeps the kind of a parallel or alternative flow between two systems', () => {
+        const kinds = (source: string): string[] =>
+            svc
+                .parse(source)
+                .model.flows.filter((f) => f.systemId === undefined)
+                .map((f) => `${f.sourceRef} ${f.flowType} ${f.targetRef}`);
+        const imported = svc.importFile(svc.exportAml(CROSS), 'x.aml');
+        expect(kinds(imported.source)).toEqual(['P1 parallelFlow P2', 'P3 alternativeFlow P4']);
+        expect(imported.source).toContain('P1 ==> P2');
+        expect(imported.source).toContain('P3 -.-> P4');
+    });
+
+    it('hands out the warnings of an export through the service', () => {
+        // Each state can refer to one other; the fourth flow has no place left.
+        const source = wrap([
+            'system "A" {',
+            '  product P1 "a"',
+            '  product P3 "c"',
+            '  process_operator PO1 "x"',
+            '  PO1 --> P1',
+            '  PO1 --> P3',
+            '}',
+            'system "B" {',
+            '  product P2 "b"',
+            '  product P4 "d"',
+            '  process_operator PO2 "y"',
+            '  P2 --> PO2',
+            '  P4 --> PO2',
+            '}',
+            'P1 --> P2',
+            'P3 --> P2',
+            'P1 --> P4',
+            'P3 --> P4',
+        ]);
+        const { xml, warnings } = svc.buildAml(source, 'x.aml');
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("Flow 'P3' to 'P4' is not exported");
+        const undated = (aml: string): string => aml.replace(/LastWritingDateTime="[^"]*"/, '');
+        expect(undated(xml)).toBe(undated(svc.exportAml(source, 'x.aml')));
+        expect(svc.buildAml(CROSS).warnings).toEqual([]);
+    });
+
+    it('hands out the warnings of an import apart from those of the text', () => {
+        const imported = svc.importFile(fixture('editor-decomposition.aml'), 'x.aml');
+        expect(
+            imported.importWarnings.some((w) => w.startsWith('Decomposition is not supported yet')),
+        ).toBe(true);
+        for (const w of imported.importWarnings) expect(imported.model.warnings).toContain(w);
+        // Parsing the generated text cannot find them again.
+        const reparsed = svc.parse(imported.source).model.warnings;
+        for (const w of imported.importWarnings) expect(reparsed).not.toContain(w);
+        expect(svc.importFile(SIMPLE, 'x.fpd').importWarnings).toEqual([]);
+    });
+
+    it('brings a model without system blocks back without one', () => {
+        const source = wrap([
+            'title "NoSys"',
+            'product P1 "a"',
+            'product P2 "b"',
+            'process_operator PO1 "x"',
+            'technical_resource TR1 "t"',
+            'P1 --> PO1',
+            'PO1 --> P2',
+            'PO1 <..> TR1',
+        ]);
+        const imported = svc.importFile(svc.exportAml(source), 'x.aml');
+        expect(imported.model.errors).toEqual([]);
+        expect(imported.model.systemLimits).toEqual([]);
+        expect(imported.source).not.toContain('system "');
+        expect(imported.model.states.map((s) => [s.id, s.systemId])).toEqual([
+            ['P1', undefined],
+            ['P2', undefined],
+        ]);
+        // ... and the drawing with it, stable from then on.
+        expect(imported.source).toContain('layout {');
+        expect(svc.importFile(svc.exportAml(imported.source), 'y.aml').source).toBe(
+            imported.source,
+        );
+    });
+
+    it('keeps elements outside the systems outside, next to a real system', () => {
+        const source = wrap([
+            'title "Mixed"',
+            'product P0 "outside"',
+            'system "A" {',
+            '  product P1 "a"',
+            '  process_operator PO1 "x"',
+            '  PO1 --> P1',
+            '}',
+            'P0 --> P1',
+        ]);
+        const imported = svc.importFile(svc.exportAml(source), 'x.aml');
+        expect(imported.model.errors).toEqual([]);
+        expect(imported.model.systemLimits.map((s) => s.label)).toEqual(['A']);
+        expect(imported.model.states.find((s) => s.id === 'P0')!.systemId).toBeUndefined();
+        expect(imported.model.flows.map((f) => `${f.sourceRef}>${f.targetRef}`).sort()).toEqual([
+            'P0>P1',
+            'PO1>P1',
+        ]);
+    });
+
+    it('routes a line between two systems anew when one of them was moved', () => {
+        // One of our exports, in which system B then became a sub-process: it is
+        // a diagram of its own and is put next to A, away from the saved line.
+        const aml = svc.exportAml(CROSS);
+        const root = parseXml(aml);
+        const processes = all(root, 'InternalElement').filter((ie) =>
+            (ie.attrs['RefBaseSystemUnitPath'] ?? '').endsWith('/FPD_Process'),
+        );
+        const operator = all(processes[0], 'InternalElement').find((ie) =>
+            (ie.attrs['RefBaseSystemUnitPath'] ?? '').endsWith('/FPD_ProcessOperator'),
+        )!;
+        // The process-level refObj is the first attribute of the process node.
+        const marker = `Name="B" ID="${processes[1].attrs['ID']}"`;
+        const at = aml.indexOf(marker);
+        expect(at).toBeGreaterThan(0);
+        const empty = aml.indexOf('/>', at);
+        const moved =
+            aml.slice(0, empty) +
+            `><Value>${operator.attrs['ID']}</Value></Attribute>` +
+            aml.slice(empty + 2);
+
+        const untouched = importAml(aml).model;
+        const crossIds = (m: typeof untouched): string[] =>
+            m.flows.filter((f) => f.systemId === undefined).map((f) => f.id);
+        expect(crossIds(untouched).every((id) => untouched.layout!.connections[id])).toBe(true);
+
+        const { model, warnings } = importAml(moved);
+        expect(warnings.some((w) => w.startsWith('Decomposition is not supported yet'))).toBe(true);
+        expect(model.layout).toBeDefined();
+        expect(crossIds(model).length).toBeGreaterThan(0);
+        for (const id of crossIds(model)) expect(model.layout!.connections[id]).toBeUndefined();
+    });
+});

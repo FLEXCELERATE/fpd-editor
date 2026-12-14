@@ -7,6 +7,7 @@ export enum TokenType {
     IDENTIFIER = 'IDENTIFIER',
     STRING = 'STRING',
     NUMBER = 'NUMBER',
+    ORDINAL = 'ORDINAL',
     FLOW = 'FLOW',
     ALTERNATIVE_FLOW = 'ALTERNATIVE_FLOW',
     PARALLEL_FLOW = 'PARALLEL_FLOW',
@@ -32,8 +33,16 @@ export const ELEMENT_KEYWORDS: ReadonlySet<string> = new Set([
     'technical_resource',
 ]);
 
-/** Other keywords */
-const OTHER_KEYWORDS: ReadonlySet<string> = new Set(['title', 'system', 'layout']);
+/**
+ * Other keywords. `layout` is not among them: it opens the layout block only as
+ * the first word of a top-level statement followed by `{` (see the parser), and
+ * is an ordinary identifier everywhere else, so documents that use it as an
+ * element id keep working.
+ */
+const OTHER_KEYWORDS: ReadonlySet<string> = new Set(['title', 'system']);
+
+/** The word that opens the `layout { … }` block. */
+export const LAYOUT_WORD = 'layout';
 
 /** All keywords */
 export const KEYWORDS: ReadonlySet<string> = new Set([...ELEMENT_KEYWORDS, ...OTHER_KEYWORDS]);

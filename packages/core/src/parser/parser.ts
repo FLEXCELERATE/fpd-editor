@@ -17,7 +17,7 @@ import {
 import { STATE_TYPE_MAP as STATE_KEYWORD_MAP } from '../models/constants';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { Lexer, Token } from './lexer';
-import { ELEMENT_KEYWORDS, TokenType } from './syntax';
+import { ELEMENT_KEYWORDS, LAYOUT_WORD, TokenType } from './syntax';
 
 export class ParseError extends Error {
     line: number;
@@ -45,11 +45,14 @@ const OPERATOR_TEXT: ReadonlyMap<TokenType, string> = new Map([
     [TokenType.USAGE, '<..>'],
 ]);
 
-/** One entry of the `layout` block, resolved against the model after parsing. */
+/**
+ * One entry of the `layout` block, resolved against the model after parsing.
+ * `ordinal` (`#2`) names one of several systems or connections written alike.
+ */
 type LayoutEntry =
     | { kind: 'element'; id: string; numbers: number[]; line: number }
-    | { kind: 'system'; label: string; numbers: number[]; line: number }
-    | { kind: 'connection'; key: string; numbers: number[]; line: number };
+    | { kind: 'system'; label: string; ordinal?: number; numbers: number[]; line: number }
+    | { kind: 'connection'; key: string; ordinal?: number; numbers: number[]; line: number };
 
 /** Maps annotation strings to StatePlacement values */
 const ANNOTATION_MAP: Record<string, StatePlacement> = {
@@ -118,8 +121,6 @@ export class FpdParser {
                 this.parseTitle();
             } else if (token.value === 'system') {
                 this.parseSystemBlock();
-            } else if (token.value === 'layout') {
-                this.parseLayoutBlock();
             } else if (ELEMENT_KEYWORDS.has(token.value)) {
                 this.parseElementDecl();
             } else {
@@ -130,7 +131,16 @@ export class FpdParser {
         }
 
         if (token.type === TokenType.IDENTIFIER) {
-            this.parseConnection();
+            // `layout` opens the layout block only in front of `{`; anywhere else
+            // it is an identifier like any other.
+            if (
+                token.value === LAYOUT_WORD &&
+                this.tokens[this.pos + 1]?.type === TokenType.LBRACE
+            ) {
+                this.parseLayoutBlock();
+            } else {
+                this.parseConnection();
+            }
             return;
         }
 
@@ -227,8 +237,11 @@ export class FpdParser {
      *     P1 100,25 50,50                     element: x,y width,height
      *     system "Fabrication" 350,50 650,700 system limit: x,y width,height
      *     P1 --> PO1 675,75 675,360           connection: every point of its path
+     *     system "Cell" #2 900,50 300,300     the second system of that name
      *
-     * Commas are optional. Entries are only collected here and resolved once the
+     * Commas are optional. Systems of the same name and connections written
+     * alike are taken in their order in the document; `#n` names the n-th one
+     * where an earlier one has no entry. Entries are only collected here and resolved once the
      * whole document is read, so the block may stand anywhere at the top level.
      */
     private parseLayoutBlock(): void {
@@ -275,7 +288,14 @@ export class FpdParser {
                 return;
             }
             const label = this.advance().value;
-            this.layoutEntries.push({ kind: 'system', label, numbers: this.readNumbers(), line });
+            const ordinal = this.readOrdinal();
+            this.layoutEntries.push({
+                kind: 'system',
+                label,
+                ordinal,
+                numbers: this.readNumbers(),
+                line,
+            });
             return;
         }
 
@@ -297,9 +317,11 @@ export class FpdParser {
                 return;
             }
             const target = this.advance().value;
+            const ordinal = this.readOrdinal();
             this.layoutEntries.push({
                 kind: 'connection',
                 key: `${first.value} ${operator} ${target}`,
+                ordinal,
                 numbers: this.readNumbers(),
                 line,
             });
@@ -312,6 +334,10 @@ export class FpdParser {
             numbers: this.readNumbers(),
             line,
         });
+    }
+
+    private readOrdinal(): number | undefined {
+        return this.check(TokenType.ORDINAL) ? Number(this.advance().value) : undefined;
     }
 
     private readNumbers(): number[] {
@@ -350,7 +376,22 @@ export class FpdParser {
             return { x: n[0], y: n[1], width: n[2], height: n[3] };
         };
 
-        // Connections are addressed as written; identical ones by their order.
+        // Connections are addressed as written; identical ones by their order, or
+        // by `#n` where the entry says which one it means.
+        const taken = new Set<string>();
+        const claim = (
+            ids: string[] | undefined,
+            ordinal: number | undefined,
+        ): string | undefined => {
+            const id = ordinal !== undefined ? ids?.[ordinal - 1] : ids?.find((i) => !taken.has(i));
+            if (id === undefined || taken.has(id)) {
+                return undefined;
+            }
+            taken.add(id);
+            return id;
+        };
+        const nth = (ordinal: number | undefined): string =>
+            ordinal !== undefined ? ` #${ordinal}` : '';
         const connectionIds = new Map<string, string[]>();
         const register = (key: string, id: string): void => {
             const list = connectionIds.get(key);
@@ -387,20 +428,20 @@ export class FpdParser {
                 const bounds = toBounds(entry, `Element '${entry.id}'`);
                 if (bounds) layout.elements[entry.id] = bounds;
             } else if (entry.kind === 'system') {
-                const id = systemIds.get(entry.label)?.shift();
+                const id = claim(systemIds.get(entry.label), entry.ordinal);
                 if (id === undefined) {
                     this.model.errors.push(
-                        `Line ${entry.line}: System "${entry.label}" is not defined`,
+                        `Line ${entry.line}: System "${entry.label}"${nth(entry.ordinal)} is not defined`,
                     );
                     continue;
                 }
                 const bounds = toBounds(entry, `System "${entry.label}"`);
                 if (bounds) layout.systems[id] = bounds;
             } else {
-                const id = connectionIds.get(entry.key)?.shift();
+                const id = claim(connectionIds.get(entry.key), entry.ordinal);
                 if (id === undefined) {
                     this.model.errors.push(
-                        `Line ${entry.line}: Connection '${entry.key}' is not defined`,
+                        `Line ${entry.line}: Connection '${entry.key}'${nth(entry.ordinal)} is not defined`,
                     );
                     continue;
                 }

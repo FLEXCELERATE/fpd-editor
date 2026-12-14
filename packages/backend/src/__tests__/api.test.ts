@@ -135,6 +135,46 @@ describe('POST /api/export/source/aml', () => {
         });
         expect(back.statusCode).toBe(200);
         expect(back.json().source).toContain('@startfpd');
+        // Nothing was left out on the way out, nothing on the way back.
+        expect(res.headers['x-fpd-warnings']).toBeUndefined();
+        expect(back.json().importWarnings).toEqual([]);
+    });
+
+    it('names what the document could not take in a response header', async () => {
+        // Each state can refer to one state of another system; the fourth flow
+        // between the two systems has no place left.
+        const source = [
+            '@startfpd',
+            'system "A" {',
+            '  product P1 "ä"',
+            '  product P3 "c"',
+            '  process_operator PO1 "x"',
+            '  PO1 --> P1',
+            '  PO1 --> P3',
+            '}',
+            'system "B" {',
+            '  product P2 "b"',
+            '  product P4 "d"',
+            '  process_operator PO2 "y"',
+            '  P2 --> PO2',
+            '  P4 --> PO2',
+            '}',
+            'P1 --> P2',
+            'P3 --> P2',
+            'P1 --> P4',
+            'P3 --> P4',
+            '@endfpd',
+        ].join('\n');
+        const res = await app.inject({
+            method: 'POST',
+            url: '/api/export/source/aml',
+            payload: { source },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toContain('<CAEXFile');
+        const warnings = JSON.parse(decodeURIComponent(String(res.headers['x-fpd-warnings'])));
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("Flow 'P3' to 'P4' is not exported");
     });
 });
 
