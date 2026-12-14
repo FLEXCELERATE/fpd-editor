@@ -396,3 +396,84 @@ test('AutomationML import and export say what they left out', async ({ page }) =
         "Flow 'P3' to 'P4' is not exported",
     );
 });
+
+// ---- Sub-processes ----
+
+const DECOMPOSED_SOURCE = [
+    '@startfpd',
+    'title "Levels"',
+    'system "Module" {',
+    '  product P1 "Medium"',
+    '  product P7 "Stored Medium"',
+    '  process_operator O1 "Storing" {',
+    '    product Z1 "Filled Tank"',
+    '    process_operator O1a "Filling"',
+    '    process_operator O1b "Holding" {',
+    '      product Z2 "Settled Medium"',
+    '      process_operator O1b1 "Settling"',
+    '      process_operator O1b2 "Releasing"',
+    '      Z1 --> O1b1',
+    '      O1b1 --> Z2',
+    '      Z2 --> O1b2',
+    '      O1b2 --> P7',
+    '    }',
+    '    P1 --> O1a',
+    '    O1a --> Z1',
+    '    Z1 --> O1b',
+    '    O1b --> P7',
+    '  }',
+    '  process_operator O2 "Dosing"',
+    '  product P8 "Dosed Medium"',
+    '  P1 --> O1',
+    '  O1 --> P7',
+    '  P7 --> O2',
+    '  O2 --> P8',
+    '}',
+    '@endfpd',
+].join('\n');
+
+test('a double-click opens the sub-process of an operator, the path leads back', async ({
+    page,
+}) => {
+    await page.locator('input[type="file"]').setInputFiles({
+        name: 'levels.fpd',
+        mimeType: 'text/plain',
+        buffer: Buffer.from(DECOMPOSED_SOURCE),
+    });
+
+    const svg = page.locator('svg[aria-label="FPD process diagram"]');
+    const drawn = () =>
+        svg
+            .locator('[data-element-id]')
+            .evaluateAll((nodes) =>
+                nodes.map((node) => node.getAttribute('data-element-id') ?? '').sort(),
+            );
+    const path = page.locator('nav[aria-label="Sub-process path"]');
+
+    // Top level: only what is outside the blocks, the detailed operator is marked.
+    await expect.poll(drawn).toEqual(['O1', 'O2', 'P1', 'P7', 'P8']);
+    await expect(svg.locator('[data-decomposed="true"]')).toHaveCount(1);
+    await expect(path).toHaveCount(0);
+
+    // Into O1: its own elements plus the states it consumes and produces.
+    await svg.locator('[data-element-id="O1"]').dblclick();
+    await expect.poll(drawn).toEqual(['O1a', 'O1b', 'P1', 'P7', 'Z1']);
+    await expect(path).toContainText('Levels');
+    await expect(path).toContainText('O1 Storing');
+
+    // An operator without a sub-process opens nothing.
+    await svg.locator('[data-element-id="O1a"]').dblclick();
+    await expect.poll(drawn).toEqual(['O1a', 'O1b', 'P1', 'P7', 'Z1']);
+
+    // One level further down.
+    await svg.locator('[data-element-id="O1b"]').dblclick();
+    await expect.poll(drawn).toEqual(['O1b1', 'O1b2', 'P7', 'Z1', 'Z2']);
+    await expect(path).toContainText('O1b Holding');
+
+    // Back over the path, one step and then to the top.
+    await path.getByRole('button', { name: 'O1 Storing' }).click();
+    await expect.poll(drawn).toEqual(['O1a', 'O1b', 'P1', 'P7', 'Z1']);
+    await path.getByRole('button', { name: 'Levels' }).click();
+    await expect.poll(drawn).toEqual(['O1', 'O2', 'P1', 'P7', 'P8']);
+    await expect(path).toHaveCount(0);
+});

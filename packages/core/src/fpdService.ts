@@ -3,7 +3,8 @@
 import { ProcessModel } from './models/processModel';
 import { FpdParser } from './parser/parser';
 import { validateModel } from './parser/validator';
-import { computeLayout, DiagramLayout } from './services/layout';
+import { computeLayout, computeLevelLayout, DiagramLayout } from './services/layout';
+import { levelPath, type LevelStep } from './models/levels';
 import { renderSvg } from './services/svgRenderer';
 import { exportText } from './export/textExporter';
 import { exportXml } from './export/xmlExporter';
@@ -30,6 +31,23 @@ export class FpdService {
 
         const diagram = computeLayout(model);
         return { model, diagram };
+    }
+
+    /**
+     * The drawing of one level of a parsed model: the sub-process of
+     * `operatorId`, or the top level when it is not given. `path` names the
+     * operators opened on the way down, outermost first. Undefined when the
+     * operator has no sub-process (any more).
+     */
+    level(
+        model: ProcessModel,
+        operatorId?: string | null,
+    ): { diagram: DiagramLayout; path: LevelStep[] } | undefined {
+        if (operatorId === undefined || operatorId === null) {
+            return { diagram: computeLayout(model), path: [] };
+        }
+        const diagram = computeLevelLayout(model, operatorId);
+        return diagram ? { diagram, path: levelPath(model, operatorId) } : undefined;
     }
 
     /** Render FPD source text to an SVG string. */

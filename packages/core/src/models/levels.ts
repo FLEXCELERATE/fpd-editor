@@ -102,6 +102,8 @@ export function levelOf(model: ProcessModel, operatorId: string): ProcessModel |
         return undefined;
     }
     const inside = (item: { systemId?: string }): boolean => item.systemId === operatorId;
+    const innerOperators = new Set(model.processOperators.filter(inside).map((po) => po.id));
+    const nested = (model.subProcesses ?? []).filter((sub) => innerOperators.has(sub.operatorId));
     // On this level a boundary state is placed by what happens to it here, not
     // by the annotation it carries where it is declared.
     const boundary = boundaryStates(model, operatorId).map((state) => ({
@@ -124,9 +126,43 @@ export function levelOf(model: ProcessModel, operatorId: string): ProcessModel |
         technicalResources: model.technicalResources.filter(inside),
         flows: model.flows.filter(inside),
         usages: model.usages.filter(inside),
-        subProcesses: undefined,
+        // Kept so that a drawing of this level can mark the operators that are
+        // detailed further; `topLevel` of this model is the level itself.
+        subProcesses: nested.length > 0 ? nested : undefined,
         layout: model.layout?.levels?.[operatorId],
         errors: [],
         warnings: [],
     };
+}
+
+/** One step on the way from the top level down to a sub-process. */
+export interface LevelStep {
+    operatorId: string;
+    label: string;
+    lineNumber?: number;
+}
+
+/**
+ * The operators to open, outermost first, to reach the sub-process of
+ * `operatorId`. Empty when the operator has no sub-process.
+ */
+export function levelPath(model: ProcessModel, operatorId: string): LevelStep[] {
+    const withSub = subProcessIds(model);
+    const path: LevelStep[] = [];
+    let id: string | undefined = operatorId;
+    while (id !== undefined && withSub.has(id)) {
+        const operator: ProcessOperator | undefined = model.processOperators.find(
+            (po) => po.id === id,
+        );
+        if (!operator || path.some((step) => step.operatorId === operator.id)) {
+            break;
+        }
+        path.unshift({
+            operatorId: operator.id,
+            label: operator.label,
+            lineNumber: operator.lineNumber,
+        });
+        id = operator.systemId;
+    }
+    return path.length > 0 && path[path.length - 1].operatorId === operatorId ? path : [];
 }

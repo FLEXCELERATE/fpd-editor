@@ -9,6 +9,11 @@ import { showToast } from '../Toast/Toast';
 interface ExportMenuProps {
     getSvgElement?: () => SVGSVGElement | null;
     processTitle?: string;
+    /**
+     * The sub-process the diagram shows, if not the top level. Pictures are
+     * taken from the diagram as shown, so their file is named after it.
+     */
+    levelName?: string;
 }
 
 type ExportFormat = 'xml' | 'aml' | 'text' | 'pdf' | 'svg' | 'png';
@@ -35,7 +40,7 @@ function sanitizeFilename(title: string): string {
     return title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'diagram';
 }
 
-export function ExportMenu({ getSvgElement, processTitle }: ExportMenuProps) {
+export function ExportMenu({ getSvgElement, processTitle, levelName }: ExportMenuProps) {
     const { source, loading } = useEditorContext();
     const [open, setOpen] = useState(false);
     const [exporting, setExporting] = useState(false);
@@ -55,11 +60,14 @@ export function ExportMenu({ getSvgElement, processTitle }: ExportMenuProps) {
                         );
                         return;
                     }
-                    const fname = baseFilename + FORMAT_EXTENSIONS[format];
+                    const levelSuffix = levelName ? '_' + sanitizeFilename(levelName) : '';
+                    const fname = baseFilename + levelSuffix + FORMAT_EXTENSIONS[format];
                     if (format === 'pdf') {
                         await exportSvgToPdf({
                             svgElement: svgEl,
-                            title: processTitle || 'Untitled Process',
+                            title:
+                                (processTitle || 'Untitled Process') +
+                                (levelName ? ` – ${levelName}` : ''),
                             filename: fname,
                         });
                     } else if (format === 'svg') {
@@ -91,7 +99,7 @@ export function ExportMenu({ getSvgElement, processTitle }: ExportMenuProps) {
                 setExporting(false);
             }
         },
-        [source, getSvgElement, processTitle],
+        [source, getSvgElement, processTitle, levelName],
     );
 
     const isDisabled = loading || !source.trim() || exporting;

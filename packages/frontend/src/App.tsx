@@ -129,7 +129,12 @@ export default function App() {
         return () => clearTimeout(timer);
     }, [source]);
 
-    const { model, svgContent, error, warnings, loading } = useFpdParser(source);
+    // The process operator whose sub-process the diagram shows; null on the top
+    // level. The text is one document for all levels, only the drawing changes.
+    const [levelId, setLevelId] = useState<string | null>(null);
+    const { model, svgContent, levelPath, error, warnings, loading } = useFpdParser(source, {
+        levelId,
+    });
     const { lineToElement, selectedElementId, setSelectedElementId } = useDiagramSync(model);
     const {
         viewport,
@@ -164,6 +169,25 @@ export default function App() {
         editorRef.current?.scrollToLine(lineNumber);
     }, []);
 
+    // Every level is a drawing of its own, so the view starts afresh on each.
+    const shownLevelId = levelPath.length > 0 ? levelPath[levelPath.length - 1].operatorId : null;
+    useEffect(() => {
+        resetViewport();
+    }, [shownLevelId, resetViewport]);
+
+    // Leave the sub-process with Escape while the diagram has the focus.
+    const handleDiagramKeyDown = useCallback(
+        (e: React.KeyboardEvent<HTMLDivElement>) => {
+            if (e.key === 'Escape' && levelPath.length > 0) {
+                e.preventDefault();
+                setLevelId(
+                    levelPath.length > 1 ? levelPath[levelPath.length - 2].operatorId : null,
+                );
+            }
+        },
+        [levelPath],
+    );
+
     const getSvgElement = useCallback(() => {
         return diagramRef.current?.getSvgElement() ?? null;
     }, []);
@@ -196,6 +220,7 @@ export default function App() {
             setImportNotes(
                 importWarnings.length > 0 ? { source: _source, warnings: importWarnings } : null,
             );
+            setLevelId(null);
             historyManager.pushState(_source);
         },
         [historyManager],
@@ -239,6 +264,7 @@ export default function App() {
                             canRedo={historyManager.canRedo}
                             getSvgElement={getSvgElement}
                             processTitle={model?.title}
+                            levelName={shownLevelId ?? undefined}
                         />
                     </ErrorBoundary>
                 </header>
@@ -266,7 +292,53 @@ export default function App() {
                         tabIndex={0}
                     />
                     <div className="split-pane__preview">
-                        <div className="split-pane__diagram" ref={diagramContainerRef}>
+                        {levelPath.length > 0 && (
+                            <nav className="level-path" aria-label="Sub-process path">
+                                <button
+                                    type="button"
+                                    className="level-path__step"
+                                    onClick={() => setLevelId(null)}
+                                    title="Back to the top level"
+                                >
+                                    {model?.title || 'Process'}
+                                </button>
+                                {levelPath.map((step, index) => {
+                                    const current = index === levelPath.length - 1;
+                                    const name =
+                                        step.label && step.label !== step.operatorId
+                                            ? `${step.operatorId} ${step.label}`
+                                            : step.operatorId;
+                                    return (
+                                        <span key={step.operatorId} className="level-path__item">
+                                            <span className="level-path__separator" aria-hidden>
+                                                ›
+                                            </span>
+                                            {current ? (
+                                                <span
+                                                    className="level-path__step level-path__step--current"
+                                                    aria-current="location"
+                                                >
+                                                    {name}
+                                                </span>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    className="level-path__step"
+                                                    onClick={() => setLevelId(step.operatorId)}
+                                                >
+                                                    {name}
+                                                </button>
+                                            )}
+                                        </span>
+                                    );
+                                })}
+                            </nav>
+                        )}
+                        <div
+                            className="split-pane__diagram"
+                            ref={diagramContainerRef}
+                            onKeyDown={handleDiagramKeyDown}
+                        >
                             <ErrorBoundary componentName="Diagram">
                                 <DiagramRenderer
                                     ref={diagramRef}
@@ -274,6 +346,7 @@ export default function App() {
                                     viewport={viewport}
                                     selectedElementId={selectedElementId}
                                     onElementClick={handleElementClick}
+                                    onOpenLevel={setLevelId}
                                     onContentBounds={handleContentBounds}
                                     onWheel={handleWheel}
                                     onMouseDown={handleDiagramMouseDown}

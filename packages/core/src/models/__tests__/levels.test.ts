@@ -1,14 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { FpdParser } from '../../parser/parser';
 import { exportText } from '../../export/textExporter';
-import { computeLayout } from '../../services/layout';
+import { computeLayout, computeLevelLayout } from '../../services/layout';
+import { renderSvg } from '../../services/svgRenderer';
 import { validateModel } from '../../parser/validator';
 import { FpdService } from '../../fpdService';
 import { computeRouting } from '../../services/routing';
 import { createModelLayout } from '../fpdModel';
 import type { ModelLayout } from '../fpdModel';
 import type { DiagramLayout } from '../../services/layout';
-import { boundaryStates, interfaceOf, isDecomposed, levelOf, topLevel } from '../levels';
+import { boundaryStates, interfaceOf, isDecomposed, levelOf, levelPath, topLevel } from '../levels';
 
 const DECOMPOSED = [
     '@startfpd',
@@ -404,5 +405,45 @@ describe('layout of a sub-process', () => {
                 boxes(computeLayout(levelOf(parse(DECOMPOSED), id)!)),
             );
         }
+    });
+});
+
+describe('drawing of a level', () => {
+    const model = new FpdParser(DECOMPOSED).parse();
+
+    it('marks the operators that have a sub-process', () => {
+        const top = computeLayout(model);
+        const o1 = top.elements.find((e) => e.id === 'O1');
+        expect(o1?.decomposed).toBe(true);
+        expect(top.elements.filter((e) => e.decomposed).map((e) => e.id)).toEqual(['O1']);
+        const svg = renderSvg(top);
+        expect(svg).toMatch(/data-element-id="O1"[^>]*data-decomposed="true"/);
+        expect(svg.match(/data-decomposition-mark/g)).toHaveLength(1);
+    });
+
+    it('draws a sub-process and marks what is detailed further in it', () => {
+        const level = computeLevelLayout(model, 'O1');
+        expect(level).toBeDefined();
+        const ids = level!.elements.map((e) => e.id);
+        expect(ids).toContain('O1a');
+        expect(ids).toContain('O1b');
+        expect(ids).not.toContain('O1');
+        expect(level!.elements.filter((e) => e.decomposed).map((e) => e.id)).toEqual(['O1b']);
+        expect(level!.systemLimits.map((s) => s.id)).toEqual(['O1']);
+    });
+
+    it('has no drawing for an operator without a sub-process', () => {
+        expect(computeLevelLayout(model, 'O1a')).toBeUndefined();
+        expect(computeLevelLayout(model, 'nope')).toBeUndefined();
+    });
+
+    it('names the way down to a level', () => {
+        expect(levelPath(model, 'O1').map((s) => s.operatorId)).toEqual(['O1']);
+        expect(levelPath(model, 'O1b').map((s) => s.operatorId)).toEqual(['O1', 'O1b']);
+        expect(levelPath(model, 'O1a')).toEqual([]);
+        const service = new FpdService();
+        expect(service.level(model)?.path).toEqual([]);
+        expect(service.level(model, 'O1b')?.path.map((s) => s.label)).toHaveLength(2);
+        expect(service.level(model, 'O1a')).toBeUndefined();
     });
 });

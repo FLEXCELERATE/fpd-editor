@@ -37,9 +37,11 @@ export {
     interfaceOf,
     isDecomposed,
     levelOf,
+    levelPath,
     subProcessIds,
     topLevel,
 } from './models/levels';
+export type { LevelStep } from './models/levels';
 
 // Layout
 export type {
@@ -49,7 +51,7 @@ export type {
     SystemLimitRect,
     DiagramLayout,
 } from './services/layout';
-export { createLayoutConfig, computeLayout } from './services/layout';
+export { createLayoutConfig, computeLayout, computeLevelLayout } from './services/layout';
 
 // Design tokens
 export {
