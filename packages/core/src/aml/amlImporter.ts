@@ -179,6 +179,8 @@ interface ImportedProcess {
     systemId: string;
     name: string;
     isSubProcess: boolean;
+    /** AML id of the process operator a sub-process details. */
+    details: string;
     limitBounds?: Bounds;
     elements: ImportedElement[];
     /** Connection id -> path in the process's own coordinates. */
@@ -259,17 +261,37 @@ export function importAml(content: string): {
         cleanLabel(title ?? '') ||
         'Untitled Process';
 
+    // Processes that stand for themselves come first, the sub-processes that
+    // detail one of their operators after them (the sort is stable).
+    processNodes.sort(
+        (a, b) =>
+            Number(valueOf(attributeOf(a, 'refObj')) !== '') -
+            Number(valueOf(attributeOf(b, 'refObj')) !== ''),
+    );
+
     // --- Ids for the FPD text ---
     // The short names serve as ids when all of them can: valid identifiers, no
     // two alike. Otherwise every element gets a generated id (P1, PO1, ...), so
     // a document does not end up with a mix of both.
+    // A boundary state of a sub-process is a copy of a state of the parent and
+    // carries its short name; it does not count here and gets the short name
+    // with the sub-process's name attached.
     const isIdentifier = (text: string): boolean =>
         /^[\p{L}_][\p{L}0-9_]*$/u.test(text) && !KEYWORDS.has(text);
+    const isSubProcessNode = (processNode: XmlElement): boolean =>
+        valueOf(attributeOf(processNode, 'refObj')) !== '';
+    const isBoundaryCopy = (processNode: XmlElement, ie: XmlElement): boolean =>
+        isSubProcessNode(processNode) && valueOf(attributeOf(ie, 'refObj')) !== '';
     const shortNames: string[] = [];
     for (const processNode of processNodes) {
         for (const ie of findChildren(processNode, 'InternalElement')) {
             const cls = fpdClass(ie);
-            if (cls !== undefined && cls !== 'FPD_Process' && cls !== 'FPD_SystemLimit') {
+            if (
+                cls !== undefined &&
+                cls !== 'FPD_Process' &&
+                cls !== 'FPD_SystemLimit' &&
+                !isBoundaryCopy(processNode, ie)
+            ) {
                 shortNames.push(
                     valueOf(attributeOf(attributeOf(ie, 'Identification'), 'shortName')),
                 );
@@ -279,9 +301,17 @@ export function importAml(content: string): {
     const useShortNames =
         shortNames.every(isIdentifier) && new Set(shortNames).size === shortNames.length;
     const counters: Record<string, number> = {};
-    const makeId = (shortName: string, prefix: string): string => {
-        if (useShortNames) {
+    const usedIds = new Set<string>(useShortNames ? shortNames : []);
+    const makeId = (shortName: string, prefix: string, copyIn?: string): string => {
+        if (useShortNames && copyIn === undefined) {
             return shortName;
+        }
+        if (useShortNames) {
+            const base = `${shortName}_${copyIn!.replace(/[^\p{L}0-9_]/gu, '_')}`;
+            let id = base;
+            for (let n = 2; usedIds.has(id) || !isIdentifier(id); n++) id = `${base}_${n}`;
+            usedIds.add(id);
+            return id;
         }
         counters[prefix] = (counters[prefix] ?? 0) + 1;
         return `${prefix}${counters[prefix]}`;
@@ -299,7 +329,8 @@ export function importAml(content: string): {
         const process: ImportedProcess = {
             systemId: `system_${index + 1}`,
             name,
-            isSubProcess: valueOf(attributeOf(processNode, 'refObj')) !== '',
+            isSubProcess: isSubProcessNode(processNode),
+            details: normalizeAmlId(valueOf(attributeOf(processNode, 'refObj'))),
             elements: [],
             paths: new Map(),
             pathMissing: false,
@@ -344,7 +375,11 @@ export function importAml(content: string): {
                 kind = 'technicalResource';
                 prefix = 'TR';
             }
-            const id = makeId(shortName, prefix);
+            const id = makeId(
+                shortName,
+                prefix,
+                isBoundaryCopy(processNode, ie) ? process.name : undefined,
+            );
             const identification = {
                 uniqueIdent: id,
                 longName: label || id,
@@ -434,6 +469,16 @@ export function importAml(content: string): {
         collectLinks(hierarchy);
     }
 
+    // Connections follow the order of their processes (the sort is stable), which
+    // is the order the FPD text is written in.
+    const processRank = (link: XmlElement): number => {
+        const port =
+            portById.get(normalizeAmlId(link.attrs['RefPartnerSideA'])) ??
+            portById.get(normalizeAmlId(link.attrs['RefPartnerSideB']));
+        return port ? processes.indexOf(port.element.process) : processes.length;
+    };
+    links.sort((x, y) => processRank(x) - processRank(y));
+
     for (const link of links) {
         const a = portById.get(normalizeAmlId(link.attrs['RefPartnerSideA']));
         const b = portById.get(normalizeAmlId(link.attrs['RefPartnerSideB']));
@@ -511,6 +556,7 @@ export function importAml(content: string): {
     const crossPaths = new Map<string, LayoutPoint[]>();
     const hasIncoming = new Set(model.flows.map((f) => f.targetRef));
     const hasOutgoing = new Set(model.flows.map((f) => f.sourceRef));
+    const inside = new Set(model.flows.map((f) => `${f.sourceRef}>${f.targetRef}`));
     const position = new Map<string, number>();
     for (const process of processes) {
         for (const element of process.elements) position.set(element.id, position.size);
@@ -532,9 +578,16 @@ export function importAml(content: string): {
                 produced: hasIncoming.has(id),
                 consumed: hasOutgoing.has(id),
             });
+            // A sub-process returns what its process operator produces and receives
+            // what that operator consumes; this holds even while it is still empty.
+            const operator = elementByAmlId.get(process.details);
+            const made = operator !== undefined && inside.has(`${operator.id}>${origin.id}`);
+            const taken = operator !== undefined && inside.has(`${origin.id}>${operator.id}`);
             const back = element.crossFlow
                 ? element.crossFlow.outgoing
-                : handsBack(use(element.id), use(origin.id), process.isSubProcess);
+                : made !== taken
+                  ? made
+                  : handsBack(use(element.id), use(origin.id), process.isSubProcess);
             const [sourceRef, targetRef] = back ? [element.id, origin.id] : [origin.id, element.id];
             crossing.push({
                 sourceRef,
@@ -595,14 +648,22 @@ export function importAml(content: string): {
         // where they are. Elsewhere each process is a diagram with a coordinate
         // space of its own, and they are put side by side.
         const sharedSurface = origin !== undefined;
+        // A sub-process is always a diagram of its own, wherever the file is from.
+        const stays = (process: ImportedProcess): boolean => sharedSurface && !process.isSubProcess;
         let nextX: number | undefined;
         let top: number | undefined;
+        processes.forEach((process, index) => {
+            const extent = extents[index];
+            if (!extent || !stays(process)) return;
+            nextX = Math.max(nextX ?? -Infinity, extent.maxX + PROCESS_GAP);
+            top = Math.min(top ?? Infinity, extent.minY);
+        });
         processes.forEach((process, index) => {
             const extent = extents[index];
             if (!extent) return;
             let dx = 0;
             let dy = 0;
-            if (!sharedSurface) {
+            if (!stays(process)) {
                 dx = nextX === undefined ? 0 : nextX - extent.minX;
                 dy = top === undefined ? 0 : top - extent.minY;
                 top ??= extent.minY;

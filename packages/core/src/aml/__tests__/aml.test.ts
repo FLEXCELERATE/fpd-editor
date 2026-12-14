@@ -429,6 +429,7 @@ describe('AutomationML round trip', () => {
         'Showcase-B-PharmaChargeUndReinigung.aml',
         'Showcase-C-CncRobotikMontage.aml',
         'editor-decomposition.aml',
+        'editor-loose-decomposition.aml',
     ])('keeps %s unchanged from its first import on', (name) => {
         const strip = (aml: string): string => aml.replace(/LastWritingDateTime="[^"]*"/, '');
         const imported = svc.importFile(fixture(name), name);
@@ -482,10 +483,10 @@ describe('AutomationML import', () => {
     it('reads the usage and the links of Showcase A', () => {
         const { model, warnings } = importAml(fixture('Showcase-A-WaermetauscherMitRegelung.aml'));
         expect(model.systemLimits.map((s) => s.label)).toEqual([
+            'Wärmetauschen',
             'Druckregelung',
             'Heizmedium aufbereiten',
             'Wärmeübertragen',
-            'Wärmetauschen',
         ]);
         const label = (id: string): string =>
             [...model.states, ...model.processOperators, ...model.technicalResources].find(
@@ -505,13 +506,15 @@ describe('AutomationML import', () => {
     it('reads a decomposed model drawn in the AutomationML Editor, with its layout', () => {
         const { model, source, warnings } = importAml(fixture('editor-decomposition.aml'));
         expect(model.title).toBe('Demo_IH');
-        expect(model.systemLimits.map((s) => s.label)).toEqual(['stp1_a', 'stp1', 'Demo']);
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['Demo', 'stp1_a', 'stp1']);
         expect(model.flows.filter((f) => f.flowType === 'alternativeFlow')).toHaveLength(4);
         expect(warnings.some((w) => w.startsWith('Decomposition is not supported yet'))).toBe(true);
 
         // The editor placed everything, so the drawing is taken over ...
         expect(model.layout).toBeDefined();
-        expect(model.layout!.elements['PO5']).toEqual({ x: 2045, y: 315, width: 150, height: 80 });
+        // (the process that stands for itself comes first and keeps its place)
+        const top = model.processOperators.find((po) => po.label === 'stp1')!;
+        expect(model.layout!.elements[top.id]).toEqual({ x: 255, y: 290, width: 150, height: 80 });
         // ... each process in its own area, side by side.
         const limits = model.systemLimits.map((s) => model.layout!.systems[s.id]);
         expect(limits[0].x + limits[0].width).toBeLessThan(limits[1].x);
@@ -520,6 +523,47 @@ describe('AutomationML import', () => {
         const reparsed = svc.parse(source);
         expect(reparsed.model.errors).toEqual([]);
         expect(reparsed.model.layout).toEqual(model.layout);
+    });
+
+    it('reads a sub-process added in the AutomationML Editor to one of our exports', () => {
+        // Our dosing module export, in which the FPD plugin decomposed the
+        // operator O1: a second process with copies of the nine states O1
+        // consumes and produces, and nothing else yet.
+        const { model, source } = importAml(fixture('editor-loose-decomposition.aml'));
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['DosingModule_v01', 'O1']);
+
+        // The short names stay the ids; the copies get the sub-process's name.
+        const ids = model.states.map((s) => s.id);
+        expect(ids).toContain('P7');
+        expect(ids.filter((id) => id.endsWith('_O1')).sort()).toEqual(
+            ['I1', 'I2', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'].map((id) => `${id}_O1`),
+        );
+
+        // What O1 consumes goes into the sub-process, what it produces comes back.
+        const between = model.flows
+            .filter((f) => f.sourceRef.endsWith('_O1') || f.targetRef.endsWith('_O1'))
+            .map((f) => `${f.sourceRef}>${f.targetRef}`)
+            .sort();
+        expect(between).toEqual(
+            [
+                'I1>I1_O1',
+                'I2>I2_O1',
+                'P1>P1_O1',
+                'P2>P2_O1',
+                'P3>P3_O1',
+                'P4>P4_O1',
+                'P5_O1>P5',
+                'P6_O1>P6',
+                'P7_O1>P7',
+            ].sort(),
+        );
+
+        // Our process stays where it was drawn; the sub-process, which has a
+        // coordinate space of its own, is put next to it.
+        const [main, sub] = model.systemLimits.map((s) => model.layout!.systems[s.id]);
+        expect(main).toEqual({ x: 17.5, y: 110, width: 602.5, height: 1201 });
+        expect(sub.x).toBeGreaterThan(main.x + main.width);
+        expect(svc.parse(source).model.errors).toEqual([]);
     });
 
     it('accepts IDs in braces, aliased class paths and swapped link sides', () => {
