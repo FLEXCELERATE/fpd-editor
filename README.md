@@ -299,7 +299,7 @@ This example demonstrates a typical modular process module as used in pharmaceut
 ## Export Formats
 
 - **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682)
-- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); a flow between two systems is written as `refObj` between the two states. Import is supported as well; decomposition and characteristics are not imported yet
+- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in two attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation) and `FPDEditor_Flow` (direction and drawn line of a flow between systems). A model exported and imported again is unchanged, drawing included. Import is supported as well; decomposition and characteristics are not imported yet
 - **PDF** — Document export with diagram rendering
 - **SVG** — Scalable vector graphic of the diagram
 - **PNG** — Raster image of the diagram

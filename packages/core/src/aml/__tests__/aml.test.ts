@@ -7,6 +7,7 @@ import { computeLayout } from '../../services/layout';
 import { detectFormat } from '../../import/xmlImporter';
 import { parseXml, findChildren, type XmlElement } from '../../xml/miniXml';
 import { buildAml, exportAml } from '../amlExporter';
+import { computeRouting } from '../../services/routing';
 import { importAml } from '../amlImporter';
 
 const svc = new FpdService();
@@ -183,34 +184,135 @@ describe('AutomationML export', () => {
         const { model } = importAml(exportAml(original, diagram, { now: NOW }));
         expect(model.layout).toBeDefined();
 
-        // AutomationML coordinates are not negative, so the drawing may be moved
-        // as a whole; sizes and relative positions are kept.
-        const anchor = diagram.elements[0];
-        const dx = model.layout!.elements[anchor.id].x - anchor.x;
-        const dy = model.layout!.elements[anchor.id].y - anchor.y;
+        // Coordinates are written as drawn, without moving anything.
         for (const el of diagram.elements) {
             expect(model.layout!.elements[el.id], el.id).toEqual({
-                x: el.x + dx,
-                y: el.y + dy,
+                x: el.x,
+                y: el.y,
                 width: el.width,
                 height: el.height,
             });
         }
         const limit = diagram.systemLimits[0];
         expect(model.layout!.systems['system_1']).toEqual({
-            x: limit.x + dx,
-            y: limit.y + dy,
+            x: limit.x,
+            y: limit.y,
             width: limit.width,
             height: limit.height,
         });
-        const xs = Object.values(model.layout!.elements).map((b) => b.x);
-        expect(Math.min(...xs)).toBeGreaterThanOrEqual(0);
 
         // Every connection carries its whole path, end to end.
         const paths = Object.values(model.layout!.connections);
         expect(paths).toHaveLength(4);
         for (const path of paths) {
             expect(path.length).toBeGreaterThanOrEqual(2);
+        }
+    });
+
+    it('keeps several systems where they are drawn, and explicit placements', () => {
+        const source = [
+            '@startfpd',
+            'title "Zwei Systeme"',
+            'system "A" {',
+            '  product P1 "Roh" @boundary-top',
+            '  product P2 "Halbzeug"',
+            '  process_operator PO1 "Fertigen"',
+            '  P1 --> PO1',
+            '  PO1 --> P2',
+            '}',
+            'system "B" {',
+            '  product P3 "Halbzeug" @boundary-left',
+            '  product P4 "Teil" @internal',
+            '  process_operator PO2 "Montieren"',
+            '  P3 --> PO2',
+            '  PO2 --> P4',
+            '}',
+            '@endfpd',
+        ].join('\n');
+        const original = new FpdParser(source).parse();
+        const diagram = computeLayout(original);
+        const { model } = importAml(exportAml(original, diagram, { now: NOW }));
+
+        // Written with two decimals, otherwise as drawn.
+        for (const el of diagram.elements) {
+            expect(model.layout!.elements[el.id].x, el.id).toBeCloseTo(el.x, 2);
+            expect(model.layout!.elements[el.id].y, el.id).toBeCloseTo(el.y, 2);
+        }
+        diagram.systemLimits.forEach((limit, i) => {
+            expect(model.layout!.systems[`system_${i + 1}`].x).toBeCloseTo(limit.x, 2);
+            expect(model.layout!.systems[`system_${i + 1}`].y).toBeCloseTo(limit.y, 2);
+        });
+        expect(model.states.map((st) => [st.id, st.placement])).toEqual([
+            ['P1', 'boundary-top'],
+            ['P2', undefined],
+            ['P3', 'boundary-left'],
+            ['P4', 'internal'],
+        ]);
+    });
+
+    it('keeps two cross-system flows into the same state', () => {
+        const source = [
+            '@startfpd',
+            'title "Drei Systeme"',
+            'system "A" {',
+            '  product P1 "Roh A"',
+            '  product P2 "Teil A"',
+            '  process_operator PO1 "Fertigen A"',
+            '  P1 --> PO1',
+            '  PO1 --> P2',
+            '}',
+            'system "B" {',
+            '  product P3 "Roh B"',
+            '  product P4 "Teil B"',
+            '  process_operator PO2 "Fertigen B"',
+            '  P3 --> PO2',
+            '  PO2 --> P4',
+            '}',
+            'system "C" {',
+            '  product P5 "Teil"',
+            '  product P6 "Baugruppe"',
+            '  process_operator PO3 "Montieren"',
+            '  P5 --> PO3',
+            '  PO3 --> P6',
+            '}',
+            'P2 --> P5',
+            'P4 --> P5',
+            '@endfpd',
+        ].join('\n');
+        const original = new FpdParser(source).parse();
+        expect(original.errors).toEqual([]);
+        const { xml, warnings } = buildAml(original, undefined, { now: NOW });
+        expect(warnings).toEqual([]);
+
+        // P5 can refer to one state only; the second flow is carried by its source.
+        const back = importAml(xml);
+        expect(back.warnings).toEqual([]);
+        const crossing = (m: typeof original): string[] =>
+            m.flows
+                .filter((f) => f.sourceRef.startsWith('P') && f.targetRef.startsWith('P'))
+                .filter((f) => !f.sourceRef.startsWith('PO') && !f.targetRef.startsWith('PO'))
+                .map((f) => `${f.sourceRef}>${f.targetRef}`)
+                .sort();
+        expect(crossing(back.model)).toEqual(['P2>P5', 'P4>P5']);
+        expect(crossing(back.model)).toEqual(crossing(original));
+
+        // With a drawing, the lines between the systems are kept as well.
+        const diagram = computeLayout(original);
+        const drawn = importAml(exportAml(original, diagram, { now: NOW })).model;
+        const lines = computeRouting(diagram.elements, diagram.connections).filter(
+            (r) => r.conn.isCrossSystem,
+        );
+        expect(lines).toHaveLength(2);
+        for (const line of lines) {
+            const flow = drawn.flows.find(
+                (f) => f.sourceRef === line.conn.sourceId && f.targetRef === line.conn.targetId,
+            )!;
+            const kept = drawn.layout!.connections[flow.id];
+            expect(kept).toHaveLength(line.points.length);
+            kept.forEach(([x, y], i) => {
+                expect(x).toBeCloseTo(line.points[i][0], 2);
+                expect(y).toBeCloseTo(line.points[i][1], 2);
+            });
         }
     });
 
@@ -319,6 +421,34 @@ describe('AutomationML round trip', () => {
             expect(box(svc.parse(first.source).diagram)).toEqual(box(first.diagram));
         });
     }
+
+    // Files of other tools lose what we do not model yet on the first import.
+    // What was imported then stays as it is, however often it goes round.
+    it.each([
+        'Showcase-A-WaermetauscherMitRegelung.aml',
+        'Showcase-B-PharmaChargeUndReinigung.aml',
+        'Showcase-C-CncRobotikMontage.aml',
+        'editor-decomposition.aml',
+    ])('keeps %s unchanged from its first import on', (name) => {
+        const strip = (aml: string): string => aml.replace(/LastWritingDateTime="[^"]*"/, '');
+        const imported = svc.importFile(fixture(name), name);
+        const flows = (source: string): string[] =>
+            svc.parse(source).model.flows.map((f) => `${f.sourceRef}>${f.targetRef}`);
+
+        let source = imported.source;
+        let aml = svc.exportAml(source);
+        for (let round = 0; round < 3; round++) {
+            const next = svc.importFile(aml, 'x.aml');
+            expect(next.model.errors).toEqual([]);
+            expect(flows(next.source).sort()).toEqual(flows(imported.source).sort());
+            if (round > 0) {
+                expect(next.source).toBe(source);
+                expect(strip(svc.exportAml(next.source))).toBe(strip(aml));
+            }
+            source = next.source;
+            aml = svc.exportAml(source);
+        }
+    });
 });
 
 describe('AutomationML import', () => {

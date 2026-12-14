@@ -78,10 +78,12 @@ export class FpdService {
         let source: string;
 
         if (format === 'aml') {
+            // The text is what the editor keeps, so model and drawing are read from
+            // it: what is shown after the import is what the text says.
             const result = importAml(content);
-            model = result.model;
             source = result.source;
-            model.warnings.push(...result.warnings);
+            model = new FpdParser(source).parse();
+            model.warnings.push(...result.model.warnings, ...result.warnings);
         } else if (format === 'xml') {
             const result = importXml(content);
             model = result.model;

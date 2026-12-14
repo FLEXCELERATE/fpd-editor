@@ -233,3 +233,103 @@ test('semantic validation problems show a warning panel', async ({ page }) => {
         timeout: 15_000,
     });
 });
+
+// ---- 10. AutomationML round trip ----
+
+test('a model survives AutomationML export and import, twice', async ({ page }) => {
+    type Page = import('@playwright/test').Page;
+
+    const importFileThroughToolbar = async (p: Page, name: string, content: string) => {
+        const [fileChooser] = await Promise.all([
+            p.waitForEvent('filechooser'),
+            p.locator('button[aria-label="Import FPD or XML file"]').click(),
+        ]);
+        await fileChooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
+        await waitForDiagram(p);
+    };
+    const exportThroughMenu = async (p: Page, label: string): Promise<string> => {
+        await p.locator('button[aria-label="Export diagram"]').click();
+        await p.locator('ul[role="menu"]').waitFor({ state: 'visible' });
+        const [download] = await Promise.all([
+            p.waitForEvent('download', { timeout: 10_000 }),
+            p.locator(`li[role="menuitem"] >> text=${label}`).click(),
+        ]);
+        const stream = await download.createReadStream();
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream) chunks.push(chunk as Buffer);
+        return Buffer.concat(chunks).toString('utf-8');
+    };
+    /** Boxes of the drawn elements, by id. */
+    const drawing = async (p: Page): Promise<Record<string, string>> =>
+        p.evaluate(() => {
+            const out: Record<string, string> = {};
+            document
+                .querySelectorAll('svg[aria-label="FPD process diagram"] [data-element-id]')
+                .forEach((el) => {
+                    const box = (el as SVGGraphicsElement).getBBox();
+                    out[el.getAttribute('data-element-id')!] = [box.x, box.y, box.width, box.height]
+                        .map((n) => n.toFixed(1))
+                        .join(' ');
+                });
+            return out;
+        });
+    const undated = (aml: string): string => aml.replace(/LastWritingDateTime="[^"]*"/, '');
+
+    const source = [
+        '@startfpd',
+        'title "Bohren und Montieren"',
+        'system "Bohren" {',
+        '  product P1 "Rohteil" @boundary-top',
+        '  product P2 "Gebohrtes Teil"',
+        '  energy E1 "Strom"',
+        '  process_operator PO1 "Bohren"',
+        '  technical_resource TR1 "Bohrmaschine"',
+        '  P1 --> PO1',
+        '  E1 --> PO1',
+        '  PO1 --> P2',
+        '  PO1 <..> TR1',
+        '}',
+        'system "Montieren" {',
+        '  product P3 "Gebohrtes Teil"',
+        '  product P4 "Baugruppe"',
+        '  process_operator PO2 "Montieren"',
+        '  P3 --> PO2',
+        '  PO2 --> P4',
+        '}',
+        'P2 --> P3',
+        '@endfpd',
+    ].join('\n');
+
+    await importFileThroughToolbar(page, 'model.fpd', source);
+    // The page starts with an example; wait until ours has replaced it.
+    await expect
+        .poll(async () => Object.keys(await drawing(page)).sort())
+        .toEqual(['E1', 'P1', 'P2', 'P3', 'P4', 'PO1', 'PO2', 'TR1'].sort());
+    const drawnFirst = await drawing(page);
+
+    const aml1 = await exportThroughMenu(page, 'AutomationML');
+    expect(aml1).toContain('<CAEXFile');
+    expect(aml1.match(/<InstanceHierarchy /g)).toHaveLength(2);
+
+    // Something else in between, so that the next import visibly loads.
+    await importFileThroughToolbar(page, 'other.fpd', '@startfpd\nproduct X1 "Other"\n@endfpd');
+    await expect.poll(async () => Object.keys(await drawing(page))).toEqual(['X1']);
+
+    await importFileThroughToolbar(page, 'model.aml', aml1);
+    await expect.poll(async () => drawing(page)).toEqual(drawnFirst);
+    const text1 = await exportThroughMenu(page, 'FPD Text');
+    const aml2 = await exportThroughMenu(page, 'AutomationML');
+    expect(text1).toContain('layout {');
+    expect(text1).toContain('product P1 "Rohteil" @boundary-top');
+    expect(text1).toContain('P2 --> P3');
+
+    await importFileThroughToolbar(page, 'other.fpd', '@startfpd\nproduct X1 "Other"\n@endfpd');
+    await expect.poll(async () => Object.keys(await drawing(page))).toEqual(['X1']);
+
+    await importFileThroughToolbar(page, 'model.aml', aml2);
+    await expect.poll(async () => drawing(page)).toEqual(drawnFirst);
+    const text2 = await exportThroughMenu(page, 'FPD Text');
+    const aml3 = await exportThroughMenu(page, 'AutomationML');
+    expect(text2).toBe(text1);
+    expect(undated(aml3)).toBe(undated(aml2));
+});

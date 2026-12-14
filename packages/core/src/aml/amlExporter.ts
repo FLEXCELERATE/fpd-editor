@@ -5,6 +5,7 @@
  * (https://github.com/hsu-aut/fpb-aml-mapper), so the AutomationML Editor and
  * its FPD plugin read it like their own files:
  *
+ * - all systems keep the coordinates of the one drawing they share
  * - one FPD_Process per system, each in an InstanceHierarchy of its own: the
  *   FPD plugin shows one diagram per hierarchy, starting from its first process
  *   and following decomposition, so a second independent process in the same
@@ -58,6 +59,23 @@ export const AML_EXTERNAL_REFERENCES: ReadonlyArray<{ path: string; alias: strin
 /** OriginID of the documents this exporter writes. */
 export const AML_ORIGIN_ID = 'fpd-editor';
 
+/**
+ * Attribute of our own on a state: its `@boundary…`/`@internal` annotation. The
+ * VDI_FPD library has no place for it, and the bounds alone do not tell an
+ * explicit placement from an automatic one.
+ */
+export const PLACEMENT_ATTRIBUTE = 'FPDEditor_Placement';
+
+/**
+ * Attribute of our own on a state that refers to another (`refObj`): the flow
+ * the reference stands for. `refObj` says that two states are the same object,
+ * not which way it goes, and a reference has no port to carry a path. The value
+ * is `incoming` or `outgoing` as seen from this state. `Order` is the flow's
+ * place among the flows between systems; the points of the drawn line follow as
+ * `Point_n`, from the flow's source to its target.
+ */
+export const CROSS_FLOW_ATTRIBUTE = 'FPDEditor_Flow';
+
 const SUC = 'VDI_FPD_SystemUnitClassLib';
 const ROLE = 'VDI_FPD_RoleClassLib';
 const IFACE = 'VDI_FPD_InterfaceClassLib';
@@ -78,7 +96,6 @@ const PORTS: Record<string, { out: string; in: string }> = {
 };
 
 /** Distance of a process's content from the origin of its own coordinate space. */
-const PROCESS_ORIGIN = 40;
 
 // ---------------------------------------------------------------------------
 // XML tree
@@ -265,8 +282,11 @@ export function buildAml(
         if (list) list.push(c);
         else connectionsBySystem.set(system, [c]);
     };
-    /** Target state id -> source state id of the cross-system flow into it. */
-    const sameObject = new Map<string, string>();
+    /**
+     * Referring state id -> the cross-system flow its refObj stands for. The
+     * other end of that flow is the state it refers to.
+     */
+    const sameObject = new Map<string, { flow: Flow; outgoing: boolean; order: number }>();
 
     const describe = (f: Flow): string => `'${f.sourceRef}' to '${f.targetRef}'`;
     for (const flow of model.flows) {
@@ -283,13 +303,25 @@ export function buildAml(
                 targetId: flow.targetRef,
             });
         } else if (stateById.has(flow.sourceRef) && stateById.has(flow.targetRef)) {
-            if (sameObject.has(flow.targetRef)) {
-                warnings.push(
-                    `Flow ${describe(flow)} is not exported: '${flow.targetRef}' already ` +
-                        `refers to '${sameObject.get(flow.targetRef)}' in another system`,
-                );
+            // The receiving state refers to the one it receives. Where it already
+            // refers elsewhere, the giving state refers to the receiving one.
+            if (!sameObject.has(flow.targetRef)) {
+                sameObject.set(flow.targetRef, {
+                    flow,
+                    outgoing: false,
+                    order: sameObject.size + 1,
+                });
+            } else if (!sameObject.has(flow.sourceRef)) {
+                sameObject.set(flow.sourceRef, {
+                    flow,
+                    outgoing: true,
+                    order: sameObject.size + 1,
+                });
             } else {
-                sameObject.set(flow.targetRef, flow.sourceRef);
+                warnings.push(
+                    `Flow ${describe(flow)} is not exported: both states already refer to ` +
+                        `a state of another system, and AutomationML allows one such reference`,
+                );
             }
         } else {
             warnings.push(
@@ -362,43 +394,7 @@ export function buildAml(
         const members = elements.filter((el) => systemOf(el) === proc.system);
         const connections = connectionsBySystem.get(proc.system) ?? [];
 
-        // Move the process into its own coordinate space. A single process keeps
-        // its coordinates, so a document survives the round trip unchanged; with
-        // several, each starts near its own origin.
-        let dx = 0;
-        let dy = 0;
         const limitBounds = systemBounds.get(proc.system);
-        {
-            const xs: number[] = [];
-            const ys: number[] = [];
-            const add = (x: number, y: number): void => {
-                xs.push(x);
-                ys.push(y);
-            };
-            if (limitBounds) add(limitBounds.x, limitBounds.y);
-            for (const el of members) {
-                const b = elementBounds.get(el.id);
-                if (b) add(b.x, b.y);
-            }
-            for (const c of connections) {
-                for (const [x, y] of paths.get(c.id) ?? []) add(x, y);
-            }
-            if (xs.length > 0) {
-                const minX = Math.min(...xs);
-                const minY = Math.min(...ys);
-                if (processes.length > 1) {
-                    dx = PROCESS_ORIGIN - minX;
-                    dy = PROCESS_ORIGIN - minY;
-                } else {
-                    dx = minX < 0 ? -minX : 0;
-                    dy = minY < 0 ? -minY : 0;
-                }
-            }
-        }
-        const moved = (b: Bounds | undefined): Bounds | undefined =>
-            b ? { x: b.x + dx, y: b.y + dy, width: b.width, height: b.height } : undefined;
-        const movedPoint = (p: Point): Point => [p[0] + dx, p[1] + dy];
-
         // Ports: one per connection end, numbered per element and class.
         const ports = new Map<string, Node[]>();
         const portNames = new Map<string, number>();
@@ -431,7 +427,7 @@ export function buildAml(
         const linkNodes: Node[] = [];
         for (const c of connections) {
             const classes = PORTS[c.kind] ?? PORTS.flow;
-            const path = paths.get(c.id)?.map(movedPoint);
+            const path = paths.get(c.id);
             const outChildren = [point('PortCoordinate', path?.[0])];
             if (path) {
                 path.slice(1, -1).forEach((p, i) => {
@@ -478,7 +474,7 @@ export function buildAml(
                 ],
                 [
                     identification(proc.limit?.identification, limitId, limitName, limitName),
-                    viewInformation(moved(limitBounds)),
+                    viewInformation(limitBounds),
                     ...roles(`${ROLE}/FPD_SystemLimit`),
                 ],
             ),
@@ -492,14 +488,24 @@ export function buildAml(
             const body: Node[] = [
                 identification(el.identification, id, name, shortName),
                 attribute('Characteristics', 'xs:string'),
-                viewInformation(moved(elementBounds.get(el.id))),
+                viewInformation(elementBounds.get(el.id)),
             ];
             let className: string;
             let roleNodes: Node[];
             if (stateById.has(el.id)) {
                 const state = el as State;
                 className = STATE_CLASS[state.stateType] ?? 'FPD_Product';
-                const origin = sameObject.get(el.id);
+                const same = sameObject.get(el.id);
+                const origin = same
+                    ? same.outgoing
+                        ? same.flow.targetRef
+                        : same.flow.sourceRef
+                    : undefined;
+                if (state.placement !== undefined) {
+                    body.push(
+                        attribute(PLACEMENT_ATTRIBUTE, 'xs:string', undefined, state.placement),
+                    );
+                }
                 body.push(
                     reference(
                         'refObj',
@@ -507,6 +513,28 @@ export function buildAml(
                         origin !== undefined ? guid('element', origin) : undefined,
                     ),
                 );
+                if (same) {
+                    body.push(
+                        attribute(
+                            CROSS_FLOW_ATTRIBUTE,
+                            'xs:string',
+                            undefined,
+                            same.outgoing ? 'outgoing' : 'incoming',
+                            [
+                                attribute('Order', 'xs:int', undefined, String(same.order)),
+                                ...(paths.get(same.flow.id) ?? []).map((p, i) =>
+                                    attribute(
+                                        `Point_${i + 1}`,
+                                        'xs:string',
+                                        `${DD}/DD_Waypoint`,
+                                        undefined,
+                                        [point('position', p)],
+                                    ),
+                                ),
+                            ],
+                        ),
+                    );
+                }
                 roleNodes =
                     className === 'FPD_Product'
                         ? roles(`${ROLE}/${className}`, `${BASE_ROLE}/Product`)

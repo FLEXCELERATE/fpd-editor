@@ -12,13 +12,13 @@
  * compared without braces and case, since tools differ in how they write them.
  */
 
-import type { Bounds, FlowType, LayoutPoint, StateType } from '../models/fpdModel';
+import type { Bounds, FlowType, LayoutPoint, StatePlacement, StateType } from '../models/fpdModel';
 import { createModelLayout } from '../models/fpdModel';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { exportText } from '../export/textExporter';
 import { KEYWORDS } from '../parser/syntax';
 import { XmlElement, parseXml, findChildren } from '../xml/miniXml';
-import { AML_ORIGIN_ID } from './amlExporter';
+import { AML_ORIGIN_ID, CROSS_FLOW_ATTRIBUTE, PLACEMENT_ATTRIBUTE } from './amlExporter';
 import { normalizeAmlId } from './amlIds';
 
 type ElementKind = 'state' | 'processOperator' | 'technicalResource';
@@ -54,6 +54,15 @@ const PORT_CLASSES: Record<string, PortClass> = {
 
 /** Horizontal gap between two imported processes on the shared drawing surface. */
 const PROCESS_GAP = 120;
+
+const PLACEMENTS: ReadonlySet<string> = new Set([
+    'boundary',
+    'boundary-top',
+    'boundary-bottom',
+    'boundary-left',
+    'boundary-right',
+    'internal',
+]);
 
 // ---------------------------------------------------------------------------
 // CAEX helpers
@@ -111,6 +120,41 @@ function boundsOf(ie: XmlElement): Bounds | undefined {
 }
 
 /** Labels are single-line in the FPD text and cannot contain a double quote. */
+/** The points of the attributes `<prefix>1`, `<prefix>2`, … of `parent`, in order. */
+function numbered(parent: XmlElement, prefix: string): LayoutPoint[] {
+    return parent.children
+        .filter(
+            (c) =>
+                c.tag === 'Attribute' &&
+                (c.attrs['Name'] ?? '').startsWith(prefix) &&
+                /^\d+$/.test(c.attrs['Name'].substring(prefix.length)),
+        )
+        .map((c) => ({
+            index: Number(c.attrs['Name'].substring(prefix.length)),
+            point: pointOf(attributeOf(c, 'position')),
+        }))
+        .sort((a, b) => a.index - b.index)
+        .map((w) => w.point)
+        .filter((p): p is LayoutPoint => p !== undefined);
+}
+
+/**
+ * Direction of the flow that a `refObj` between two states stands for, where the
+ * document does not say. The referring state normally receives the object. It
+ * hands it back to the state it refers to when it is purely an output of its own
+ * process, and that process is a sub-process or the other state is not likewise
+ * purely an output.
+ */
+function handsBack(
+    referrer: { produced: boolean; consumed: boolean },
+    origin: { produced: boolean; consumed: boolean },
+    referrerInSubProcess: boolean,
+): boolean {
+    const pureOutput = (s: { produced: boolean; consumed: boolean }): boolean =>
+        s.produced && !s.consumed;
+    return pureOutput(referrer) && (referrerInSubProcess || !pureOutput(origin));
+}
+
 function cleanLabel(text: string): string {
     return text.replace(/\s+/g, ' ').replace(/"/g, "'").trim();
 }
@@ -127,6 +171,8 @@ interface ImportedElement {
     bounds?: Bounds;
     /** refObj of a state: the object this state is another view of. */
     refObj: string;
+    /** Our own note on that reference: direction and drawn line of the flow. */
+    crossFlow?: { outgoing: boolean; order?: number; path: LayoutPoint[] };
 }
 
 interface ImportedProcess {
@@ -313,7 +359,14 @@ export function importAml(content: string): {
                 systemId: process.systemId,
             };
             if (kind === 'state') {
-                model.states.push({ ...base, stateType: STATE_TYPES[cls] });
+                const placement = valueOf(attributeOf(ie, PLACEMENT_ATTRIBUTE));
+                model.states.push({
+                    ...base,
+                    stateType: STATE_TYPES[cls],
+                    ...(PLACEMENTS.has(placement)
+                        ? { placement: placement as StatePlacement }
+                        : {}),
+                });
             } else if (kind === 'processOperator') {
                 model.processOperators.push(base);
             } else {
@@ -328,6 +381,15 @@ export function importAml(content: string): {
                 bounds: boundsOf(ie),
                 refObj: kind === 'state' ? normalizeAmlId(valueOf(attributeOf(ie, 'refObj'))) : '',
             };
+            const crossFlow = attributeOf(ie, CROSS_FLOW_ATTRIBUTE);
+            const direction = valueOf(crossFlow);
+            if (crossFlow && (direction === 'incoming' || direction === 'outgoing')) {
+                element.crossFlow = {
+                    outgoing: direction === 'outgoing',
+                    order: numberOf(attributeOf(crossFlow, 'Order')),
+                    path: numbered(crossFlow, 'Point_'),
+                };
+            }
             process.elements.push(element);
             if (element.amlId && !elementByAmlId.has(element.amlId)) {
                 elementByAmlId.set(element.amlId, element);
@@ -344,15 +406,7 @@ export function importAml(content: string): {
                 if (!port || !portId) {
                     continue;
                 }
-                const waypoints = iface.children
-                    .filter((c) => c.tag === 'Attribute' && /^Waypoint_\d+$/.test(c.attrs['Name']))
-                    .map((c) => ({
-                        index: Number(c.attrs['Name'].substring('Waypoint_'.length)),
-                        point: pointOf(attributeOf(c, 'position')),
-                    }))
-                    .sort((a, b) => a.index - b.index)
-                    .map((w) => w.point)
-                    .filter((p): p is LayoutPoint => p !== undefined);
+                const waypoints = numbered(iface, 'Waypoint_');
                 portById.set(portId, {
                     element,
                     port,
@@ -454,8 +508,19 @@ export function importAml(content: string): {
     }
 
     // --- The same state in two processes (refObj) becomes a cross-system flow ---
+    const crossPaths = new Map<string, LayoutPoint[]>();
     const hasIncoming = new Set(model.flows.map((f) => f.targetRef));
     const hasOutgoing = new Set(model.flows.map((f) => f.sourceRef));
+    const position = new Map<string, number>();
+    for (const process of processes) {
+        for (const element of process.elements) position.set(element.id, position.size);
+    }
+    const crossing: {
+        sourceRef: string;
+        targetRef: string;
+        order?: number;
+        path?: LayoutPoint[];
+    }[] = [];
     for (const process of processes) {
         for (const element of process.elements) {
             if (!element.refObj) continue;
@@ -463,20 +528,35 @@ export function importAml(content: string): {
             if (!origin || origin.kind !== 'state' || origin.process === process) {
                 continue;
             }
-            // The referring state is the one that receives the object. Only the
-            // output of a sub-process hands it back to the state it refers to.
-            const handsBack =
-                process.isSubProcess && hasIncoming.has(element.id) && !hasOutgoing.has(element.id);
-            const [sourceRef, targetRef] = handsBack
-                ? [element.id, origin.id]
-                : [origin.id, element.id];
-            model.flows.push({
-                id: `flow_${++flowCount}`,
+            const use = (id: string): { produced: boolean; consumed: boolean } => ({
+                produced: hasIncoming.has(id),
+                consumed: hasOutgoing.has(id),
+            });
+            const back = element.crossFlow
+                ? element.crossFlow.outgoing
+                : handsBack(use(element.id), use(origin.id), process.isSubProcess);
+            const [sourceRef, targetRef] = back ? [element.id, origin.id] : [origin.id, element.id];
+            crossing.push({
                 sourceRef,
                 targetRef,
-                flowType: 'flow',
+                order: element.crossFlow?.order,
+                path: element.crossFlow?.path,
             });
         }
+    }
+    // Which of the two states carries the reference must not decide the order of
+    // the flows: ours say where they stood, the others follow their states.
+    const rank = (id: string): number => position.get(id) ?? 0;
+    crossing.sort(
+        (a, b) =>
+            (a.order ?? Infinity) - (b.order ?? Infinity) ||
+            rank(a.targetRef) - rank(b.targetRef) ||
+            rank(a.sourceRef) - rank(b.sourceRef),
+    );
+    for (const { sourceRef, targetRef, path } of crossing) {
+        const id = `flow_${++flowCount}`;
+        if (path && path.length >= 2) crossPaths.set(id, path);
+        model.flows.push({ id, sourceRef, targetRef, flowType: 'flow' });
     }
 
     // --- Geometry: only when the document places everything ---
@@ -486,9 +566,8 @@ export function importAml(content: string): {
     const hasGeometry = processes.some((p) => p.elements.length > 0);
     if (placed && hasGeometry) {
         const layout = createModelLayout();
-        let nextX: number | undefined;
-        let top: number | undefined;
-        for (const process of processes) {
+        // Extent of each process in its own coordinates.
+        const extents = processes.map((process) => {
             const xs: number[] = [];
             const ys: number[] = [];
             const extend = (b: Bounds): void => {
@@ -503,15 +582,32 @@ export function importAml(content: string): {
                     ys.push(y);
                 }
             }
-            if (xs.length === 0) continue;
-            const minX = Math.min(...xs);
-            const minY = Math.min(...ys);
-
-            // Each process has its own coordinate space; put them side by side.
-            const dx = nextX === undefined ? 0 : nextX - minX;
-            const dy = top === undefined ? 0 : top - minY;
-            top ??= minY;
-            nextX = Math.max(...xs) + dx + PROCESS_GAP;
+            return xs.length === 0
+                ? undefined
+                : {
+                      minX: Math.min(...xs),
+                      maxX: Math.max(...xs),
+                      minY: Math.min(...ys),
+                      maxY: Math.max(...ys),
+                  };
+        });
+        // Our own exports draw all processes on one shared surface: they stay
+        // where they are. Elsewhere each process is a diagram with a coordinate
+        // space of its own, and they are put side by side.
+        const sharedSurface = origin !== undefined;
+        let nextX: number | undefined;
+        let top: number | undefined;
+        processes.forEach((process, index) => {
+            const extent = extents[index];
+            if (!extent) return;
+            let dx = 0;
+            let dy = 0;
+            if (!sharedSurface) {
+                dx = nextX === undefined ? 0 : nextX - extent.minX;
+                dy = top === undefined ? 0 : top - extent.minY;
+                top ??= extent.minY;
+                nextX = extent.maxX + dx + PROCESS_GAP;
+            }
 
             const move = (b: Bounds): Bounds => ({ ...b, x: b.x + dx, y: b.y + dy });
             if (process.limitBounds) {
@@ -523,6 +619,10 @@ export function importAml(content: string): {
             for (const [id, path] of process.paths) {
                 layout.connections[id] = path.map(([x, y]) => [x + dx, y + dy] as LayoutPoint);
             }
+        });
+        // Lines between processes only make sense where nothing was moved.
+        if (sharedSurface) {
+            for (const [id, path] of crossPaths) layout.connections[id] = path;
         }
         model.layout = layout;
     }
