@@ -55,6 +55,7 @@ system "Reactor" {
 - `system "Name" { … }` = system boundary; several systems allowed.
 - State placement (states only): `@boundary`, `@boundary-top|-bottom|-left|-right`, `@internal`.
 - `layout { … }` (after an AutomationML import) pins positions and connection paths, e.g. `P1 100,25 50,50`. Don't write one yourself; when you delete or rename an element or connection, delete or rename its line there too. Remove the whole block to get the automatic layout back.
+- An AutomationML file with decomposed operators imports each sub-process as a system of its own. Its boundary states are copies named `<ID>_<sub-process>` (e.g. `P7_O1`), tied to the original by a state→state flow outside the system blocks. Leave these ids and flows as they are; they are what links the two levels.
 - One connection per line, no chaining:
 
 | Operator | Meaning          | Between                              |
@@ -70,5 +71,6 @@ system "Reactor" {
 - Usages only connect a process operator with a technical resource, in the same system.
 - Across systems: link a state of one system to a state of another with a flow written **outside** all system blocks; operator↔state flows must not cross systems.
 - No duplicate connections.
+- Every declared element takes part in at least one flow or usage. Connect a leftover or delete its declaration.
 
 Modelling hints: operators are verbs ("Dosing", "Storing"), states are things/energies/signals, resources are equipment. Inputs on the left/top, outputs on the right, measurements as `information`.
