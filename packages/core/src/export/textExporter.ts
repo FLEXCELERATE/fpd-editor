@@ -2,6 +2,7 @@
 
 import { StateType } from '../models/fpdModel';
 import { ProcessModel } from '../models/processModel';
+import { subProcessIds } from '../models/levels';
 
 const FLOW_TYPE_OPERATORS: Record<string, string> = {
     flow: '-->',
@@ -50,11 +51,21 @@ function exportDeclarations(
         }
     }
 
-    // Process operators
+    // Process operators, each with its sub-process as a block
+    const decomposed = subProcessIds(model);
     for (const po of model.processOperators) {
         if (po.systemId === systemId) {
             const label = po.label || po.id;
-            lines.push(`${indent}process_operator ${po.id} "${escapeLabel(label)}"`);
+            const line = `${indent}process_operator ${po.id} "${escapeLabel(label)}"`;
+            if (decomposed.has(po.id)) {
+                lines.push(
+                    `${line} {`,
+                    ...exportElementsForSystem(model, po.id, `${indent}  `),
+                    `${indent}}`,
+                );
+            } else {
+                lines.push(line);
+            }
         }
     }
 

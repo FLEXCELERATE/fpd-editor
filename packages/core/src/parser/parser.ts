@@ -530,6 +530,9 @@ export class FpdParser {
                 lineNumber: keywordToken.line,
                 systemId: this.currentSystemId ?? undefined,
             } as ProcessOperator);
+            if (this.check(TokenType.LBRACE)) {
+                this.parseSubProcess(elemId, label, keywordToken.line);
+            }
         } else if (keyword === 'technical_resource') {
             this.model.technicalResources.push({
                 id: elemId,
@@ -539,6 +542,75 @@ export class FpdParser {
                 systemId: this.currentSystemId ?? undefined,
             } as TechnicalResource);
         }
+    }
+
+    // -- Sub-processes --
+
+    /**
+     * The block after a process operator details it:
+     *
+     *     process_operator O1 "Storing" {
+     *       process_operator O1a "Filling"
+     *       P1 --> O1a
+     *     }
+     *
+     * What is declared in the block belongs to the sub-process. The states the
+     * operator consumes and produces are used in it under their own ids.
+     */
+    private parseSubProcess(operatorId: string, label: string, line: number): void {
+        this.advance(); // consume '{'
+        (this.model.subProcesses ??= []).push({ operatorId, lineNumber: line });
+
+        const outerSystemId = this.currentSystemId;
+        this.currentSystemId = operatorId;
+        this.skipTrivial();
+        while (
+            !this.check(TokenType.RBRACE) &&
+            !this.check(TokenType.EOF) &&
+            !this.check(TokenType.END_FPD)
+        ) {
+            const token = this.current();
+            if (token.type === TokenType.KEYWORD && token.value === 'system') {
+                this.model.errors.push(
+                    `Line ${token.line}: A system cannot be declared inside process operator ` +
+                        `'${operatorId}'`,
+                );
+                this.skipBlock();
+            } else {
+                this.parseStatement();
+            }
+            this.skipTrivial();
+        }
+        if (this.check(TokenType.RBRACE)) {
+            this.advance();
+        } else {
+            this.model.errors.push(
+                `Line ${line}: Missing '}' for process operator '${operatorId}' ("${label}")`,
+            );
+        }
+        this.currentSystemId = outerSystemId;
+    }
+
+    /** Skips a statement that opens a block, through its closing brace. */
+    private skipBlock(): void {
+        const line = this.current().line;
+        while (
+            !this.check(TokenType.LBRACE) &&
+            !this.check(TokenType.EOF) &&
+            !this.check(TokenType.END_FPD) &&
+            this.current().line === line
+        ) {
+            this.advance();
+        }
+        if (!this.check(TokenType.LBRACE)) {
+            return;
+        }
+        let depth = 0;
+        do {
+            if (this.check(TokenType.LBRACE)) depth++;
+            if (this.check(TokenType.RBRACE)) depth--;
+            this.advance();
+        } while (depth > 0 && !this.check(TokenType.EOF) && !this.check(TokenType.END_FPD));
     }
 
     // -- Connections --

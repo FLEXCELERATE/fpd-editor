@@ -26,7 +26,20 @@ export { TokenType } from './parser/syntax';
 export type { Token } from './parser/lexer';
 export { Lexer, LexerError } from './parser/lexer';
 export { FpdParser, ParseError } from './parser/parser';
-export { validateConnections, validateConnectivity } from './parser/validator';
+export {
+    validateConnections,
+    validateConnectivity,
+    validateDecomposition,
+    validateModel,
+} from './parser/validator';
+export {
+    boundaryStates,
+    interfaceOf,
+    isDecomposed,
+    levelOf,
+    subProcessIds,
+    topLevel,
+} from './models/levels';
 
 // Layout
 export type {

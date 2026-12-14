@@ -14,6 +14,7 @@
 import { Flow, Usage } from '../models/fpdModel';
 import { STATE_TYPE_MAP, FLOW_TYPE_MAP } from '../models/constants';
 import { ProcessModel } from '../models/processModel';
+import { topLevel } from '../models/levels';
 import { escapeXml } from '../utils';
 
 const VDI3682_NAMESPACE = 'http://www.vdivde.de/3682';
@@ -87,6 +88,8 @@ function usagesElementXml(indent: string, usagesList: Usage[]): string {
  * @returns A string containing VDI 3682 XML compatible with the HSU schema.
  */
 export function exportXml(model: ProcessModel): string {
+    // Sub-processes are not written yet: the top level only.
+    model = topLevel(model);
     // --- Build lookup indices ---
     const sourceFlows: Record<string, Flow[]> = {};
     const targetFlows: Record<string, Flow[]> = {};

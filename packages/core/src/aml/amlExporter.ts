@@ -32,6 +32,7 @@ import type {
     TechnicalResource,
 } from '../models/fpdModel';
 import type { ProcessModel } from '../models/processModel';
+import { isDecomposed, topLevel } from '../models/levels';
 import type { DiagramLayout } from '../services/layout';
 import { computeRouting, type Point } from '../services/routing';
 import { escapeXml } from '../utils';
@@ -263,6 +264,14 @@ export function buildAml(
     options: AmlExportOptions = {},
 ): AmlExportResult {
     const warnings: string[] = [];
+    if (isDecomposed(model)) {
+        const names = (model.subProcesses ?? []).map((sub) => `'${sub.operatorId}'`);
+        warnings.push(
+            `Sub-processes are not exported yet: only the top level is written, without ` +
+                `the detail of ${names.join(', ')}`,
+        );
+        model = topLevel(model);
+    }
     const title = model.title || 'Untitled Process';
     const guid = (...parts: string[]): string => uuidV5([title, ...parts].join('\n'));
 

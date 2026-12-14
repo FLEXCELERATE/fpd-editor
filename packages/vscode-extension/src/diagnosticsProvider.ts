@@ -114,7 +114,36 @@ export class FpdDiagnosticsProvider {
                 continue;
             }
 
-            // Closing brace for system block
+            // Sub-process: the block after a process operator. What is declared in
+            // it belongs to the operator; the block closes like a system block.
+            const subProcessMatch = line.match(/^process_operator\s+(\w+)(?:\s+"([^"]*)")?\s*\{$/);
+            if (subProcessMatch) {
+                const operatorId = subProcessMatch[1];
+                if (declaredElements.has(operatorId)) {
+                    const prevDecl = declaredElements.get(operatorId)!;
+                    diagnostics.push(
+                        this.createDiagnostic(
+                            lineNumber,
+                            line.indexOf(operatorId),
+                            operatorId.length,
+                            `Element '${operatorId}' already declared on line ${prevDecl.line + 1}`,
+                            vscode.DiagnosticSeverity.Error,
+                        ),
+                    );
+                } else {
+                    declaredElements.set(operatorId, {
+                        type: 'process_operator',
+                        line: lineNumber,
+                        systemId: currentSystemId,
+                    });
+                }
+                systemStack.push(currentSystemId);
+                currentSystemId = operatorId;
+                systemDepth++;
+                continue;
+            }
+
+            // Closing brace for a system block or a sub-process
             if (line === '}') {
                 if (systemDepth > 0) {
                     systemDepth--;
@@ -125,7 +154,7 @@ export class FpdDiagnosticsProvider {
                             lineNumber,
                             0,
                             1,
-                            'Unexpected closing brace without matching system block',
+                            'Unexpected closing brace without matching block',
                             vscode.DiagnosticSeverity.Error,
                         ),
                     );
@@ -355,7 +384,7 @@ export class FpdDiagnosticsProvider {
                     lastLine,
                     0,
                     lines[lastLine].length,
-                    `${systemDepth} unclosed system block(s)`,
+                    `${systemDepth} unclosed block(s)`,
                     vscode.DiagnosticSeverity.Error,
                 ),
             );

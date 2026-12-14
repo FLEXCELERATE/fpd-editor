@@ -63,6 +63,15 @@ export interface Usage {
     systemId?: string;
 }
 
+/**
+ * The sub-process that details a process operator (the block written after it).
+ * Its elements and connections carry the operator's id as `systemId`.
+ */
+export interface SubProcess {
+    operatorId: string;
+    lineNumber?: number;
+}
+
 export interface SystemLimit {
     id: string;
     identification: Identification;

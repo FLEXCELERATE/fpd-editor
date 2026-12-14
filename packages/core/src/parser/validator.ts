@@ -1,6 +1,7 @@
 /** VDI 3682 connection rule validation for Formalized Process Descriptions. */
 
 import { ProcessModel } from '../models/processModel';
+import { interfaceOf, isDecomposed, levelOf, topLevel } from '../models/levels';
 
 type ElementCategory = 'state' | 'process_operator' | 'technical_resource';
 
@@ -207,4 +208,124 @@ export function validateConnectivity(model: ProcessModel): string[] {
             const where = el.lineNumber !== undefined ? `Line ${el.lineNumber}: ` : '';
             return `${where}${el.kind} '${el.id}' is not connected to any other element`;
         });
+}
+
+/**
+ * Rules for sub-processes: what a block after a process operator may use of
+ * the level around it.
+ */
+export function validateDecomposition(model: ProcessModel): string[] {
+    const problems: string[] = [];
+    const at = (line: number | undefined): string => (line !== undefined ? `Line ${line}: ` : '');
+    const homes = new Map<string, string | undefined>();
+    const states = new Set<string>();
+    for (const s of model.states) {
+        homes.set(s.id, s.systemId);
+        states.add(s.id);
+    }
+    for (const po of model.processOperators) homes.set(po.id, po.systemId);
+    for (const tr of model.technicalResources) homes.set(tr.id, tr.systemId);
+
+    for (const sub of model.subProcesses ?? []) {
+        const op = sub.operatorId;
+        const { inputs, outputs } = interfaceOf(model, op);
+        const usedInside = new Set<string>();
+        const reported = new Set<string>();
+        const once = (key: string, message: string): void => {
+            if (!reported.has(key)) {
+                reported.add(key);
+                problems.push(message);
+            }
+        };
+
+        const flows = model.flows.filter((f) => f.systemId === op);
+        for (const flow of flows) {
+            for (const [id, isSource] of [
+                [flow.sourceRef, true],
+                [flow.targetRef, false],
+            ] as const) {
+                if (!homes.has(id) || homes.get(id) === op) {
+                    continue; // unknown (reported elsewhere) or declared in this block
+                }
+                usedInside.add(id);
+                if (!states.has(id) || (!inputs.has(id) && !outputs.has(id))) {
+                    once(
+                        `outside:${id}`,
+                        `${at(flow.lineNumber)}'${id}' is declared outside '${op}'; inside ` +
+                            `'${op}' only the states it consumes or produces can be used`,
+                    );
+                } else if (isSource && !inputs.has(id)) {
+                    once(
+                        `source:${id}`,
+                        `${at(flow.lineNumber)}'${op}' produces '${id}'; inside '${op}' it ` +
+                            `can only be the result of a process operator`,
+                    );
+                } else if (!isSource && !outputs.has(id)) {
+                    once(
+                        `target:${id}`,
+                        `${at(flow.lineNumber)}'${op}' consumes '${id}'; inside '${op}' it ` +
+                            `can only go into a process operator`,
+                    );
+                }
+            }
+        }
+        for (const usage of model.usages.filter((u) => u.systemId === op)) {
+            for (const id of [usage.processOperatorRef, usage.technicalResourceRef]) {
+                if (homes.has(id) && homes.get(id) !== op) {
+                    once(
+                        `outside:${id}`,
+                        `${at(usage.lineNumber)}'${id}' is declared outside '${op}'; inside ` +
+                            `'${op}' only the states it consumes or produces can be used`,
+                    );
+                }
+            }
+        }
+
+        // A sub-process that says anything has to account for everything its
+        // operator consumes and produces. An empty one is still to be filled.
+        if (flows.length > 0) {
+            for (const id of inputs) {
+                if (!usedInside.has(id)) {
+                    problems.push(
+                        `${at(sub.lineNumber)}'${op}' consumes '${id}', which its sub-process does not use`,
+                    );
+                }
+            }
+            for (const id of outputs) {
+                if (!usedInside.has(id)) {
+                    problems.push(
+                        `${at(sub.lineNumber)}'${op}' produces '${id}', which its sub-process does not produce`,
+                    );
+                }
+            }
+        }
+    }
+    return problems;
+}
+
+/** Every check of this module, on every level of the model. */
+export function validateModel(model: ProcessModel): string[] {
+    if (!isDecomposed(model)) {
+        return [...validateConnections(model), ...validateConnectivity(model)];
+    }
+    const problems = [...validateConnections(topLevel(model))];
+    for (const sub of model.subProcesses ?? []) {
+        const level = levelOf(model, sub.operatorId);
+        if (level) {
+            // What a block uses of the outer level without being allowed to is
+            // reported by validateDecomposition, not as "not found" here.
+            const here = new Set(
+                [...level.states, ...level.processOperators, ...level.technicalResources].map(
+                    (el) => el.id,
+                ),
+            );
+            level.flows = level.flows.filter((f) => here.has(f.sourceRef) && here.has(f.targetRef));
+            level.usages = level.usages.filter(
+                (u) => here.has(u.processOperatorRef) && here.has(u.technicalResourceRef),
+            );
+            problems.push(...validateConnections(level));
+        }
+    }
+    problems.push(...validateDecomposition(model), ...validateConnectivity(model));
+    return [...new Set(problems)];
 }

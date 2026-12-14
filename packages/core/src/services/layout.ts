@@ -14,6 +14,7 @@
 
 import { State, ProcessOperator, TechnicalResource, Flow, Usage } from '../models/fpdModel';
 import { ProcessModel } from '../models/processModel';
+import { topLevel } from '../models/levels';
 import { stateLabelWidth, STATE_LABEL_GAP, STATE_LABEL_BLOCK_H } from './textMetrics';
 
 // ---------- Public interfaces ----------
@@ -1638,6 +1639,8 @@ export function computeLayout(model: ProcessModel, config?: LayoutConfig): Diagr
     if (!config) {
         config = createLayoutConfig();
     }
+    // A diagram shows one level; sub-processes are drawn from `levelOf(model, …)`.
+    model = topLevel(model);
 
     // Determine unique system IDs
     const systemIds: (string | undefined)[] = [];
