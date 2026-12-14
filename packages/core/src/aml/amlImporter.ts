@@ -4,9 +4,12 @@
  * the fpb-aml-mapper, and by this editor's own exporter.
  *
  * Every FPD_Process becomes a `system` block, except the one this editor's
- * exporter writes around elements that stand outside every system. What the FPD text cannot hold yet
- * is reported as a warning instead of being dropped silently: decomposition
- * (a process that details an operator) and characteristics.
+ * exporter writes around elements that stand outside every system, and except
+ * a process that details a process operator: that one becomes the block of its
+ * operator. The states such a sub-process shares with the outer level stand in
+ * it as copies; they are led back to the state they are a view of. What the FPD
+ * text cannot hold yet is reported as a warning instead of being dropped
+ * silently: characteristics.
  *
  * Class paths are matched by their class name only, so files that embed the
  * library and files that reference it through an alias read the same. IDs are
@@ -177,6 +180,11 @@ interface ImportedElement {
     bounds?: Bounds;
     /** refObj of a state: the object this state is another view of. */
     refObj: string;
+    /**
+     * A state of a sub-process that is a view of a state of an outer level. It
+     * is no element of its own: `id` is the id of the state it stands for.
+     */
+    isCopy?: boolean;
     /** Our own note on that reference: direction and drawn line of the flow. */
     crossFlow?: { outgoing: boolean; order?: number; flowType: FlowType; path: LayoutPoint[] };
 }
@@ -190,6 +198,12 @@ interface ImportedProcess {
     isSubProcess: boolean;
     /** AML id of the process operator a sub-process details. */
     details: string;
+    /**
+     * The process around a sub-process whose operator is part of the document.
+     * Such a sub-process becomes the block of that operator, and its `systemId`
+     * is the operator's id.
+     */
+    outer?: ImportedProcess;
     limitBounds?: Bounds;
     elements: ImportedElement[];
     /** Connection id -> path in the process's own coordinates. */
@@ -270,13 +284,66 @@ export function importAml(content: string): {
         cleanLabel(title ?? '') ||
         'Untitled Process';
 
+    // Where each element stands, to follow the references between processes
+    // before anything is read: a sub-process names the operator it details.
+    const homeOf = new Map<string, { processNode: XmlElement; cls: string }>();
+    for (const processNode of processNodes) {
+        for (const ie of findChildren(processNode, 'InternalElement')) {
+            const cls = fpdClass(ie);
+            const amlId = normalizeAmlId(ie.attrs['ID']);
+            if (cls !== undefined && amlId && !homeOf.has(amlId)) {
+                homeOf.set(amlId, { processNode, cls });
+            }
+        }
+    }
+    /** The process around a sub-process, when the operator it details is known. */
+    const outerNode = (processNode: XmlElement): XmlElement | undefined => {
+        const home = homeOf.get(normalizeAmlId(valueOf(attributeOf(processNode, 'refObj'))));
+        return home?.cls === 'FPD_ProcessOperator' && home.processNode !== processNode
+            ? home.processNode
+            : undefined;
+    };
+    /** How many processes stand around one; undefined where they form a ring. */
+    const depthOf = (processNode: XmlElement): number | undefined => {
+        const seen = new Set<XmlElement>([processNode]);
+        let depth = 0;
+        for (let outer = outerNode(processNode); outer; outer = outerNode(outer)) {
+            if (seen.has(outer)) return undefined;
+            seen.add(outer);
+            depth++;
+        }
+        return depth;
+    };
+    /** Whether `outer` stands around `processNode`, however far out. */
+    const isAround = (outer: XmlElement, processNode: XmlElement): boolean => {
+        if (depthOf(processNode) === undefined) return false;
+        for (let node = outerNode(processNode); node; node = outerNode(node)) {
+            if (node === outer) return true;
+        }
+        return false;
+    };
+
     // Processes that stand for themselves come first, the sub-processes that
-    // detail one of their operators after them (the sort is stable).
-    processNodes.sort(
-        (a, b) =>
-            Number(valueOf(attributeOf(a, 'refObj')) !== '') -
-            Number(valueOf(attributeOf(b, 'refObj')) !== ''),
-    );
+    // detail one of their operators after them, outer before inner (the sort is
+    // stable). Sub-processes without a known operator come last.
+    // An operator has one sub-process: the first that names it.
+    const firstFor = new Map<string, XmlElement>();
+    for (const processNode of processNodes) {
+        const details = normalizeAmlId(valueOf(attributeOf(processNode, 'refObj')));
+        if (details && !firstFor.has(details)) firstFor.set(details, processNode);
+    }
+    const sortRank = (processNode: XmlElement): number => {
+        const details = normalizeAmlId(valueOf(attributeOf(processNode, 'refObj')));
+        if (details === '') return 0;
+        const depth = depthOf(processNode);
+        return depth === undefined || depth === 0 || firstFor.get(details) !== processNode
+            ? Infinity
+            : depth;
+    };
+    processNodes.sort((a, b) => {
+        const [ra, rb] = [sortRank(a), sortRank(b)];
+        return ra === rb ? 0 : ra - rb;
+    });
 
     // --- Ids for the FPD text ---
     // The short names serve as ids when all of them can: valid identifiers, no
@@ -291,6 +358,21 @@ export function importAml(content: string): {
         valueOf(attributeOf(processNode, 'refObj')) !== '';
     const isBoundaryCopy = (processNode: XmlElement, ie: XmlElement): boolean =>
         isSubProcessNode(processNode) && valueOf(attributeOf(ie, 'refObj')) !== '';
+    /**
+     * A state of a sub-process that is a view of a state of a process around it:
+     * the AML id of that state. Such a copy is no element of its own.
+     */
+    const viewOf = (processNode: XmlElement, ie: XmlElement): string | undefined => {
+        const cls = fpdClass(ie);
+        if (cls === undefined || !(cls in STATE_TYPES) || sortRank(processNode) === Infinity) {
+            return undefined;
+        }
+        const target = normalizeAmlId(valueOf(attributeOf(ie, 'refObj')));
+        const home = homeOf.get(target);
+        return home && home.cls in STATE_TYPES && isAround(home.processNode, processNode)
+            ? target
+            : undefined;
+    };
     const shortNames: string[] = [];
     for (const processNode of processNodes) {
         for (const ie of findChildren(processNode, 'InternalElement')) {
@@ -299,7 +381,8 @@ export function importAml(content: string): {
                 cls !== undefined &&
                 cls !== 'FPD_Process' &&
                 cls !== 'FPD_SystemLimit' &&
-                !isBoundaryCopy(processNode, ie)
+                !isBoundaryCopy(processNode, ie) &&
+                viewOf(processNode, ie) === undefined
             ) {
                 shortNames.push(
                     valueOf(attributeOf(attributeOf(ie, 'Identification'), 'shortName')),
@@ -337,26 +420,60 @@ export function importAml(content: string): {
     let withCharacteristics = 0;
     const subProcessNames: string[] = [];
 
+    const readPorts = (ie: XmlElement, element: ImportedElement): void => {
+        for (const iface of findChildren(ie, 'ExternalInterface')) {
+            const port = PORT_CLASSES[className(iface.attrs['RefBaseClassPath'])];
+            const portId = normalizeAmlId(iface.attrs['ID']);
+            if (!port || !portId) {
+                continue;
+            }
+            portById.set(portId, {
+                element,
+                port,
+                coordinate: pointOf(attributeOf(iface, 'PortCoordinate')),
+                waypoints: numbered(iface, 'Waypoint_'),
+            });
+        }
+    };
+
     let systemCount = 0;
     for (const processNode of processNodes) {
         const name = cleanLabel(processNode.attrs['Name'] ?? '') || 'Process';
         const isSubProcess = isSubProcessNode(processNode);
         const outsideSystems =
             !isSubProcess && valueOf(attributeOf(processNode, NO_SYSTEM_ATTRIBUTE)) === 'true';
+        const details = normalizeAmlId(valueOf(attributeOf(processNode, 'refObj')));
+        // The operator was read before: its process comes earlier in the order.
+        const operator = Number.isFinite(sortRank(processNode))
+            ? elementByAmlId.get(details)
+            : undefined;
+        const detailed =
+            isSubProcess &&
+            operator?.kind === 'processOperator' &&
+            !(model.subProcesses ?? []).some((sub) => sub.operatorId === operator.id)
+                ? operator
+                : undefined;
         const process: ImportedProcess = {
-            systemId: outsideSystems ? undefined : `system_${++systemCount}`,
+            systemId: detailed
+                ? detailed.id
+                : outsideSystems
+                  ? undefined
+                  : `system_${++systemCount}`,
             name,
             isSubProcess,
-            details: normalizeAmlId(valueOf(attributeOf(processNode, 'refObj'))),
+            details,
+            outer: detailed?.process,
             elements: [],
             paths: new Map(),
             pathMissing: false,
         };
         processes.push(process);
-        if (process.isSubProcess) {
+        if (detailed) {
+            (model.subProcesses ??= []).push({ operatorId: detailed.id });
+        } else if (process.isSubProcess) {
             subProcessNames.push(name);
         }
-        if (process.systemId !== undefined) {
+        if (process.systemId !== undefined && !detailed) {
             model.systemLimits.push({
                 id: process.systemId,
                 identification: { uniqueIdent: process.systemId, longName: name },
@@ -373,6 +490,28 @@ export function importAml(content: string): {
                 continue;
             }
             if (cls === undefined || cls === 'FPD_Process') {
+                continue;
+            }
+
+            // A copy of a state of an outer level: its ports and its place in
+            // this drawing count, the state itself is the one it is a view of.
+            const viewed = detailed ? viewOf(processNode, ie) : undefined;
+            const original = viewed !== undefined ? elementByAmlId.get(viewed) : undefined;
+            if (original?.kind === 'state') {
+                const copy: ImportedElement = {
+                    id: original.id,
+                    amlId: normalizeAmlId(ie.attrs['ID']),
+                    kind: 'state',
+                    process,
+                    bounds: boundsOf(ie),
+                    refObj: '',
+                    isCopy: true,
+                };
+                process.elements.push(copy);
+                if (copy.amlId && !elementByAmlId.has(copy.amlId)) {
+                    elementByAmlId.set(copy.amlId, copy);
+                }
+                readPorts(ie, copy);
                 continue;
             }
 
@@ -399,7 +538,9 @@ export function importAml(content: string): {
             const id = makeId(
                 shortName,
                 prefix,
-                isBoundaryCopy(processNode, ie) ? process.name : undefined,
+                isBoundaryCopy(processNode, ie) && viewOf(processNode, ie) === undefined
+                    ? process.name
+                    : undefined,
             );
             const identification = {
                 uniqueIdent: id,
@@ -458,20 +599,7 @@ export function importAml(content: string): {
                 withCharacteristics++;
             }
 
-            for (const iface of findChildren(ie, 'ExternalInterface')) {
-                const port = PORT_CLASSES[className(iface.attrs['RefBaseClassPath'])];
-                const portId = normalizeAmlId(iface.attrs['ID']);
-                if (!port || !portId) {
-                    continue;
-                }
-                const waypoints = numbered(iface, 'Waypoint_');
-                portById.set(portId, {
-                    element,
-                    port,
-                    coordinate: pointOf(attributeOf(iface, 'PortCoordinate')),
-                    waypoints,
-                });
-            }
+            readPorts(ie, element);
         }
     }
 
@@ -492,13 +620,24 @@ export function importAml(content: string): {
         collectLinks(hierarchy);
     }
 
+    /** Whether `outer` stands around the sub-process `process`, however far out. */
+    const isOuterOf = (outer: ImportedProcess, process: ImportedProcess): boolean => {
+        for (let p = process.outer; p; p = p.outer) {
+            if (p === outer) return true;
+        }
+        return false;
+    };
+
     // Connections follow the order of their processes (the sort is stable), which
     // is the order the FPD text is written in.
     const processRank = (link: XmlElement): number => {
-        const port =
-            portById.get(normalizeAmlId(link.attrs['RefPartnerSideA'])) ??
-            portById.get(normalizeAmlId(link.attrs['RefPartnerSideB']));
-        return port ? processes.indexOf(port.element.process) : processes.length;
+        const ends = [link.attrs['RefPartnerSideA'], link.attrs['RefPartnerSideB']]
+            .map((id) => portById.get(normalizeAmlId(id)))
+            .filter((port): port is ImportedPort => port !== undefined);
+        // Sub-processes come after the processes around them.
+        return ends.length > 0
+            ? Math.max(...ends.map((port) => processes.indexOf(port.element.process)))
+            : processes.length;
     };
     links.sort((x, y) => processRank(x) - processRank(y));
 
@@ -517,11 +656,26 @@ export function importAml(content: string): {
             warnings.push(`Link '${linkName}' skipped: it joins ports of different kinds`);
             continue;
         }
+        // A link normally stays inside one process. One that joins a state with
+        // an element of a sub-process further in belongs to that sub-process: it
+        // uses the state of the outer level directly, without a copy of it.
+        let process = a.element.process;
+        let reachesOut = false;
         if (a.element.process !== b.element.process) {
-            warnings.push(`Link '${linkName}' skipped: it joins two processes`);
-            continue;
+            const inner = [a, b].find((end) => {
+                const other = end === a ? b : a;
+                return (
+                    other.element.kind === 'state' &&
+                    isOuterOf(other.element.process, end.element.process)
+                );
+            });
+            if (!inner) {
+                warnings.push(`Link '${linkName}' skipped: it joins two processes`);
+                continue;
+            }
+            process = inner.element.process;
+            reachesOut = true;
         }
-        const process = a.element.process;
 
         // Side A is where the connection leaves; tolerate files that swap the sides.
         let from = a;
@@ -530,8 +684,9 @@ export function importAml(content: string): {
             from = b;
             to = a;
         }
+        // The ends of a link that reaches out lie in two drawings: no path.
         const path: LayoutPoint[] | undefined =
-            from.coordinate && to.coordinate
+            from.coordinate && to.coordinate && !reachesOut
                 ? [from.coordinate, ...from.waypoints, to.coordinate]
                 : undefined;
 
@@ -545,7 +700,7 @@ export function importAml(content: string): {
                 );
                 continue;
             }
-            const key = `${operator.element.id} <..> ${resource.element.id}`;
+            const key = `${process.systemId ?? ''}: ${operator.element.id} <..> ${resource.element.id}`;
             if (seenConnections.has(key)) continue;
             seenConnections.add(key);
             connectionId = `usage_${++usageCount}`;
@@ -556,7 +711,7 @@ export function importAml(content: string): {
                 systemId: process.systemId,
             });
         } else {
-            const key = `${from.element.id} ${a.port.kind} ${to.element.id}`;
+            const key = `${process.systemId ?? ''}: ${from.element.id} ${a.port.kind} ${to.element.id}`;
             if (seenConnections.has(key)) continue;
             seenConnections.add(key);
             connectionId = `flow_${++flowCount}`;
@@ -582,7 +737,9 @@ export function importAml(content: string): {
     const inside = new Set(model.flows.map((f) => `${f.sourceRef}>${f.targetRef}`));
     const position = new Map<string, number>();
     for (const process of processes) {
-        for (const element of process.elements) position.set(element.id, position.size);
+        for (const element of process.elements) {
+            if (!element.isCopy) position.set(element.id, position.size);
+        }
     }
     const crossing: {
         sourceRef: string;
@@ -640,9 +797,19 @@ export function importAml(content: string): {
     }
 
     // --- Geometry: only when the document places everything ---
-    const placed = processes.every(
-        (p) => p.elements.every((el) => el.bounds !== undefined) && !p.pathMissing,
-    );
+    // A copy that no connection of its sub-process uses is not drawn there.
+    const connected = new Set<string>();
+    for (const flow of model.flows) {
+        connected.add(`${flow.systemId ?? ''}\n${flow.sourceRef}`);
+        connected.add(`${flow.systemId ?? ''}\n${flow.targetRef}`);
+    }
+    const drawn = (process: ImportedProcess, el: ImportedElement): boolean =>
+        !el.isCopy || connected.has(`${process.systemId ?? ''}\n${el.id}`);
+    const complete = (p: ImportedProcess): boolean =>
+        p.elements.every((el) => !drawn(p, el) || el.bounds !== undefined) && !p.pathMissing;
+    // The processes that share the top level are placed together or not at all;
+    // the block of an operator is a drawing of its own and is kept when complete.
+    const placed = processes.every((p) => p.outer !== undefined || complete(p));
     const hasGeometry = processes.some((p) => p.elements.length > 0);
     if (placed && hasGeometry) {
         const layout = createModelLayout();
@@ -654,8 +821,11 @@ export function importAml(content: string): {
                 xs.push(b.x, b.x + b.width);
                 ys.push(b.y, b.y + b.height);
             };
+            if (process.outer ? !complete(process) : !placed) return undefined;
             if (process.limitBounds) extend(process.limitBounds);
-            for (const el of process.elements) extend(el.bounds!);
+            for (const el of process.elements) {
+                if (drawn(process, el)) extend(el.bounds!);
+            }
             for (const path of process.paths.values()) {
                 for (const [x, y] of path) {
                     xs.push(x);
@@ -681,13 +851,28 @@ export function importAml(content: string): {
         let top: number | undefined;
         processes.forEach((process, index) => {
             const extent = extents[index];
-            if (!extent || !stays(process)) return;
+            if (!extent || !stays(process) || process.outer) return;
             nextX = Math.max(nextX ?? -Infinity, extent.maxX + PROCESS_GAP);
             top = Math.min(top ?? Infinity, extent.minY);
         });
         processes.forEach((process, index) => {
             const extent = extents[index];
             if (!extent) return;
+            if (process.outer && process.systemId !== undefined) {
+                // The block of an operator is a drawing of its own, kept as it is.
+                const level = createModelLayout();
+                if (process.limitBounds) {
+                    level.systems[process.systemId] = process.limitBounds;
+                }
+                for (const el of process.elements) {
+                    if (drawn(process, el)) level.elements[el.id] = el.bounds!;
+                }
+                for (const [id, path] of process.paths) {
+                    level.connections[id] = path;
+                }
+                (layout.levels ??= {})[process.systemId] = level;
+                return;
+            }
             let dx = 0;
             let dy = 0;
             if (!stays(process)) {
@@ -719,9 +904,10 @@ export function importAml(content: string): {
     // --- What was left behind ---
     if (subProcessNames.length > 0) {
         warnings.push(
-            `Decomposition is not supported yet: ${subProcessNames.length} sub-process(es) ` +
+            `${subProcessNames.length} sub-process(es) ` +
                 `(${subProcessNames.map((n) => `'${n}'`).join(', ')}) were imported as separate ` +
-                `systems, without the link to the process operator they detail`,
+                `systems: the process operator they detail is not a process operator of this ` +
+                `document, or already has a sub-process`,
         );
     }
     if (withCharacteristics > 0) {

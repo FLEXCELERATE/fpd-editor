@@ -338,9 +338,9 @@ test('a model survives AutomationML export and import, twice', async ({ page }) 
 // ---- 11. AutomationML: what was left out is said ----
 
 test('AutomationML import and export say what they left out', async ({ page }) => {
-    // A file with a sub-process and characteristics, neither of which the text holds.
+    // A file with characteristics, which the text does not hold.
     const decomposed = readFileSync(
-        'packages/core/src/aml/__tests__/fixtures/editor-decomposition.aml',
+        'packages/core/src/aml/__tests__/fixtures/Showcase-A-WaermetauscherMitRegelung.aml',
     );
     const importThroughToolbar = async (name: string, buffer: Buffer): Promise<void> => {
         const [fileChooser] = await Promise.all([
@@ -350,11 +350,11 @@ test('AutomationML import and export say what they left out', async ({ page }) =
         await fileChooser.setFiles({ name, mimeType: 'text/plain', buffer });
         await waitForDiagram(page);
     };
-    const note = page.getByText('Decomposition is not supported yet');
+    const note = page.getByText('Characteristics are not supported yet');
 
-    await importThroughToolbar('decomposed.aml', decomposed);
+    await importThroughToolbar('showcase.aml', decomposed);
     await expect(page.locator('.error-panel--warning')).toContainText(
-        'Decomposition is not supported yet',
+        'Characteristics are not supported yet',
     );
 
     // Four flows between two systems: the fourth has no place in AutomationML.
@@ -476,4 +476,69 @@ test('a double-click opens the sub-process of an operator, the path leads back',
     await path.getByRole('button', { name: 'Levels' }).click();
     await expect.poll(drawn).toEqual(['O1', 'O2', 'P1', 'P7', 'P8']);
     await expect(path).toHaveCount(0);
+});
+
+test('sub-processes survive AutomationML export and import', async ({ page }) => {
+    const importThroughToolbar = async (name: string, content: string): Promise<void> => {
+        const [fileChooser] = await Promise.all([
+            page.waitForEvent('filechooser'),
+            page.locator('button[aria-label="Import FPD or XML file"]').click(),
+        ]);
+        await fileChooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
+    };
+    const exportThroughMenu = async (label: string): Promise<string> => {
+        await page.locator('button[aria-label="Export diagram"]').click();
+        await page.locator('ul[role="menu"]').waitFor({ state: 'visible' });
+        const [download] = await Promise.all([
+            page.waitForEvent('download', { timeout: 10_000 }),
+            page.locator(`li[role="menuitem"] >> text=${label}`).click(),
+        ]);
+        const stream = await download.createReadStream();
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream) chunks.push(chunk as Buffer);
+        return Buffer.concat(chunks).toString('utf-8');
+    };
+    const svg = page.locator('svg[aria-label="FPD process diagram"]');
+    /** Boxes of the drawn elements, by id. */
+    const drawing = async (): Promise<Record<string, string>> =>
+        svg.locator('[data-element-id]').evaluateAll((nodes) => {
+            const out: Record<string, string> = {};
+            for (const node of nodes) {
+                const box = (node as SVGGraphicsElement).getBBox();
+                out[node.getAttribute('data-element-id')!] = [box.x, box.y, box.width, box.height]
+                    .map((n) => n.toFixed(0))
+                    .join(' ');
+            }
+            return out;
+        });
+    const ids = async (): Promise<string[]> => Object.keys(await drawing()).sort();
+
+    await importThroughToolbar('levels.fpd', DECOMPOSED_SOURCE);
+    await expect.poll(ids).toEqual(['O1', 'O2', 'P1', 'P7', 'P8']);
+    const top = await drawing();
+    await svg.locator('[data-element-id="O1"]').dblclick();
+    await expect.poll(ids).toEqual(['O1a', 'O1b', 'P1', 'P7', 'Z1']);
+    const inner = await drawing();
+
+    // The whole model is exported, whichever level is shown.
+    const aml = await exportThroughMenu('AutomationML');
+    await expect(page.locator('.toast--warning')).toHaveCount(0);
+    expect(
+        aml.match(/RefBaseSystemUnitPath="VDI_FPD_SystemUnitClassLib\/FPD_Process"/g),
+    ).toHaveLength(3);
+
+    // Back in: the top level is shown again, the blocks are there, drawn as before.
+    await importThroughToolbar('levels.aml', aml);
+    await expect.poll(ids).toEqual(['O1', 'O2', 'P1', 'P7', 'P8']);
+    await expect(page.locator('.error-panel--warning')).toHaveCount(0);
+    expect(await drawing()).toEqual(top);
+    await svg.locator('[data-element-id="O1"]').dblclick();
+    await expect.poll(ids).toEqual(['O1a', 'O1b', 'P1', 'P7', 'Z1']);
+    expect(await drawing()).toEqual(inner);
+    await svg.locator('[data-element-id="O1b"]').dblclick();
+    await expect.poll(ids).toEqual(['O1b1', 'O1b2', 'P7', 'Z1', 'Z2']);
+
+    // And out again: the same document.
+    const undated = (text: string): string => text.replace(/LastWritingDateTime="[^"]*"/, '');
+    expect(undated(await exportThroughMenu('AutomationML'))).toBe(undated(aml));
 });

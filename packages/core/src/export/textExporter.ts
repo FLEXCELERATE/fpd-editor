@@ -164,7 +164,16 @@ function exportLayout(model: ProcessModel): string[] {
         }
     }
 
-    const elements = [...model.states, ...model.processOperators, ...model.technicalResources];
+    // In the order the declarations are written: states by type, then process
+    // operators, then technical resources. Re-reading the text gives that order.
+    const elements = [
+        ...(['product', 'energy', 'information'] as StateType[]).flatMap((stateType) =>
+            model.states.filter((s) => s.stateType === stateType),
+        ),
+        ...model.states.filter((s) => !['product', 'energy', 'information'].includes(s.stateType)),
+        ...model.processOperators,
+        ...model.technicalResources,
+    ];
     const box = (b: Bounds): string => `${num(b.x)},${num(b.y)} ${num(b.width)},${num(b.height)}`;
     const path = (part: ModelLayout, id: string): string | undefined => {
         const points = part.connections[id];

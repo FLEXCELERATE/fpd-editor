@@ -18,6 +18,11 @@
  *   points in between as Waypoint_n on the port the connection leaves from
  * - a cross-system flow, which CAEX links cannot express, becomes a refObj on
  *   the target state that points to the source state: both are the same object
+ * - a sub-process is an FPD_Process of its own in the hierarchy of the process
+ *   it belongs to: its refObj names the process operator it details, and that
+ *   operator's refProcess names it. The states of the outer level that it uses
+ *   stand in it as copies (same identification, an id of their own) whose
+ *   refObj names the state they are a view of
  *
  * Each process has its own coordinate space in AutomationML.
  */
@@ -32,8 +37,8 @@ import type {
     TechnicalResource,
 } from '../models/fpdModel';
 import type { ProcessModel } from '../models/processModel';
-import { isDecomposed, topLevel } from '../models/levels';
-import type { DiagramLayout } from '../services/layout';
+import { boundaryStates, subProcessIds } from '../models/levels';
+import { computeLevelLayout, type DiagramLayout } from '../services/layout';
 import { computeRouting, type Point } from '../services/routing';
 import { escapeXml } from '../utils';
 import { uuidV5 } from './amlIds';
@@ -264,21 +269,19 @@ export function buildAml(
     options: AmlExportOptions = {},
 ): AmlExportResult {
     const warnings: string[] = [];
-    if (isDecomposed(model)) {
-        const names = (model.subProcesses ?? []).map((sub) => `'${sub.operatorId}'`);
-        warnings.push(
-            `Sub-processes are not exported yet: only the top level is written, without ` +
-                `the detail of ${names.join(', ')}`,
-        );
-        model = topLevel(model);
-    }
     const title = model.title || 'Untitled Process';
     const guid = (...parts: string[]): string => uuidV5([title, ...parts].join('\n'));
 
     // --- Which system does each element belong to? ---
+    // A level is a system, a sub-process (named by the id of the operator it
+    // details), or undefined for what stands outside every system.
+    const subProcesses = subProcessIds(model);
     const knownSystems = new Set(model.systemLimits.map((sl) => sl.id));
     const systemOf = (el: { systemId?: string }): string | undefined =>
-        el.systemId !== undefined && knownSystems.has(el.systemId) ? el.systemId : undefined;
+        el.systemId !== undefined &&
+        (knownSystems.has(el.systemId) || subProcesses.has(el.systemId))
+            ? el.systemId
+            : undefined;
 
     const elements: AnyElement[] = [
         ...model.states,
@@ -291,6 +294,38 @@ export function buildAml(
     const elementSystem = new Map<string, string | undefined>(
         elements.map((el) => [el.id, systemOf(el)]),
     );
+
+    // --- Sub-processes: the states of an outer level each one uses ---
+    const copies = new Map<string, State[]>();
+    for (const operatorId of subProcesses) {
+        copies.set(operatorId, boundaryStates(model, operatorId));
+    }
+    const isCopiedInto = (stateId: string, level: string | undefined): boolean =>
+        level !== undefined && (copies.get(level) ?? []).some((s) => s.id === stateId);
+    /** Whether an element stands on a level: declared there, or copied into it. */
+    const standsOn = (id: string, level: string | undefined): boolean =>
+        elementSystem.get(id) === level || isCopiedInto(id, level);
+    /** The AutomationML id of an element as it stands on a level. */
+    const idOn = (id: string, level: string | undefined): string =>
+        isCopiedInto(id, level) ? guid('element', id, 'in', level!) : guid('element', id);
+    /** The level around a sub-process: the one its operator is declared on. */
+    const outerLevel = (operatorId: string): string | undefined => elementSystem.get(operatorId);
+    /**
+     * What a copy on `level` is a view of: the same state on the nearest outer
+     * level that has it, a copy itself where that level is a sub-process too.
+     */
+    const viewedBy = (stateId: string, level: string): string => {
+        const seen = new Set<string>([level]);
+        let outer = outerLevel(level);
+        while (outer !== undefined && subProcesses.has(outer) && !seen.has(outer)) {
+            if (standsOn(stateId, outer)) {
+                return idOn(stateId, outer);
+            }
+            seen.add(outer);
+            outer = outerLevel(outer);
+        }
+        return guid('element', stateId);
+    };
 
     // --- Connections: inside a process, or between two systems ---
     const connectionsBySystem = new Map<string | undefined, Connection[]>();
@@ -308,6 +343,25 @@ export function buildAml(
     const describe = (f: Flow): string => `'${f.sourceRef}' to '${f.targetRef}'`;
     for (const flow of model.flows) {
         if (!elementById.has(flow.sourceRef) || !elementById.has(flow.targetRef)) {
+            continue;
+        }
+        if (flow.systemId !== undefined && subProcesses.has(flow.systemId)) {
+            // A connection of a sub-process: between what is declared in it and
+            // the states of the outer level, which stand in it as copies.
+            const level = flow.systemId;
+            if (standsOn(flow.sourceRef, level) && standsOn(flow.targetRef, level)) {
+                addConnection(level, {
+                    id: flow.id,
+                    kind: flow.flowType || 'flow',
+                    sourceId: flow.sourceRef,
+                    targetId: flow.targetRef,
+                });
+            } else {
+                warnings.push(
+                    `Flow ${describe(flow)} is not exported: the sub-process of '${level}' ` +
+                        `can only use its own elements and states of the outer level`,
+                );
+            }
             continue;
         }
         const sourceSystem = elementSystem.get(flow.sourceRef);
@@ -368,20 +422,36 @@ export function buildAml(
     }
 
     // --- Geometry ---
+    // The top level is one drawing; every sub-process is a drawing of its own,
+    // in which the states of the outer level have a place of their own too.
     const elementBounds = new Map<string, Bounds>();
     const systemBounds = new Map<string | undefined, Bounds>();
     const paths = new Map<string, Point[]>();
-    if (diagram) {
-        for (const el of diagram.elements) {
-            elementBounds.set(el.id, { x: el.x, y: el.y, width: el.width, height: el.height });
+    const boundsKey = (id: string, level: string | undefined): string =>
+        level !== undefined && subProcesses.has(level) ? `${level}\n${id}` : id;
+    const takeGeometry = (drawing: DiagramLayout, level?: string): void => {
+        for (const el of drawing.elements) {
+            elementBounds.set(boundsKey(el.id, level), {
+                x: el.x,
+                y: el.y,
+                width: el.width,
+                height: el.height,
+            });
         }
-        for (const sl of diagram.systemLimits) {
+        for (const sl of drawing.systemLimits) {
             systemBounds.set(sl.id, { x: sl.x, y: sl.y, width: sl.width, height: sl.height });
         }
-        for (const routed of computeRouting(diagram.elements, diagram.connections)) {
+        for (const routed of computeRouting(drawing.elements, drawing.connections)) {
             if (routed.points.length >= 2) {
                 paths.set(routed.conn.id, routed.points);
             }
+        }
+    };
+    if (diagram) {
+        takeGeometry(diagram);
+        for (const operatorId of subProcesses) {
+            const drawing = computeLevelLayout(model, operatorId);
+            if (drawing) takeGeometry(drawing, operatorId);
         }
     }
 
@@ -390,25 +460,63 @@ export function buildAml(
         system: string | undefined;
         limit: SystemLimit | undefined;
         name: string;
+        /** The operator a sub-process details. */
+        details?: ProcessOperator;
+        /** Sub-processes of the operators of this process, and theirs. */
+        subProcesses: ProcessDef[];
     }
+    const subProcessesOf = (
+        level: string | undefined,
+        seen: ReadonlySet<string> = new Set(),
+    ): ProcessDef[] => {
+        const found: ProcessDef[] = [];
+        for (const po of model.processOperators) {
+            if (!subProcesses.has(po.id) || systemOf(po) !== level || seen.has(po.id)) {
+                continue;
+            }
+            const below = subProcessesOf(po.id, new Set([...seen, po.id]));
+            found.push(
+                {
+                    system: po.id,
+                    limit: undefined,
+                    name: oneLine(po.label) || po.id,
+                    details: po,
+                    subProcesses: [],
+                },
+                ...below,
+            );
+        }
+        return found;
+    };
     const processes: ProcessDef[] = model.systemLimits.map((sl) => ({
         system: sl.id,
         limit: sl,
         name: oneLine(sl.label) || 'Process',
+        subProcesses: subProcessesOf(sl.id),
     }));
-    if (elements.some((el) => systemOf(el) === undefined)) {
-        processes.push({ system: undefined, limit: undefined, name: oneLine(title) });
-    }
-    if (processes.length === 0) {
-        processes.push({ system: undefined, limit: undefined, name: oneLine(title) });
+    if (elements.some((el) => systemOf(el) === undefined) || processes.length === 0) {
+        processes.push({
+            system: undefined,
+            limit: undefined,
+            name: oneLine(title),
+            subProcesses: subProcessesOf(undefined),
+        });
     }
     const systemKey = (system: string | undefined): string => system ?? '';
+    const processId = (proc: ProcessDef): string =>
+        proc.details
+            ? guid('subProcess', proc.details.id)
+            : guid('process', systemKey(proc.system));
 
-    const processNodes: Node[] = [];
-    const processNames: string[] = [];
-    for (const proc of processes) {
-        processNames.push(proc.name);
-        const members = elements.filter((el) => systemOf(el) === proc.system);
+    const buildProcess = (proc: ProcessDef): Node => {
+        const level = proc.system;
+        // A sub-process starts with the states of the outer level it uses.
+        const borrowed = proc.details ? (copies.get(proc.details.id) ?? []) : [];
+        const members: AnyElement[] = [
+            ...borrowed,
+            ...elements.filter((el) => systemOf(el) === proc.system),
+        ];
+        const isBorrowed = (el: AnyElement): boolean => borrowed.includes(el as State);
         const connections = connectionsBySystem.get(proc.system) ?? [];
 
         const limitBounds = systemBounds.get(proc.system);
@@ -476,13 +584,21 @@ export function buildAml(
             );
         }
 
-        const children: Node[] = [reference('refObj', 'refAbstractObj')];
-        if (proc.limit === undefined) {
+        const children: Node[] = [
+            reference(
+                'refObj',
+                'refAbstractObj',
+                proc.details ? guid('element', proc.details.id) : undefined,
+            ),
+        ];
+        if (proc.limit === undefined && !proc.details) {
             children.push(attribute(NO_SYSTEM_ATTRIBUTE, 'xs:boolean', undefined, 'true'));
         }
 
         // System limit
-        const limitId = guid('systemLimit', systemKey(proc.system));
+        const limitId = proc.details
+            ? guid('systemLimit', 'subProcess', proc.details.id)
+            : guid('systemLimit', systemKey(proc.system));
         const limitName = proc.limit ? oneLine(proc.limit.label) || proc.name : proc.name;
         children.push(
             node(
@@ -502,26 +618,30 @@ export function buildAml(
 
         // Elements
         for (const el of members) {
-            const id = guid('element', el.id);
+            const copy = isBorrowed(el);
+            const id = idOn(el.id, level);
             const name = oneLine(el.label) || el.id;
             const shortName = el.identification.shortName ?? el.id;
             const body: Node[] = [
                 identification(el.identification, id, name, shortName),
                 attribute('Characteristics', 'xs:string'),
-                viewInformation(elementBounds.get(el.id)),
+                viewInformation(elementBounds.get(boundsKey(el.id, level))),
             ];
             let className: string;
             let roleNodes: Node[];
             if (stateById.has(el.id)) {
                 const state = el as State;
                 className = STATE_CLASS[state.stateType] ?? 'FPD_Product';
-                const same = sameObject.get(el.id);
+                // A copy is a view of the state on the outer level; where it is
+                // declared, a state refers to the one a flow between systems
+                // joins it with, and says how it is placed.
+                const same = copy ? undefined : sameObject.get(el.id);
                 const origin = same
                     ? same.outgoing
                         ? same.flow.targetRef
                         : same.flow.sourceRef
                     : undefined;
-                if (state.placement !== undefined) {
+                if (state.placement !== undefined && !copy) {
                     body.push(
                         attribute(PLACEMENT_ATTRIBUTE, 'xs:string', undefined, state.placement),
                     );
@@ -530,7 +650,11 @@ export function buildAml(
                     reference(
                         'refObj',
                         'refBaseObj',
-                        origin !== undefined ? guid('element', origin) : undefined,
+                        copy
+                            ? viewedBy(el.id, level!)
+                            : origin !== undefined
+                              ? guid('element', origin)
+                              : undefined,
                     ),
                 );
                 if (same) {
@@ -571,7 +695,13 @@ export function buildAml(
                         : roles(`${ROLE}/${className}`);
             } else if (operatorIds.has(el.id)) {
                 className = 'FPD_ProcessOperator';
-                body.push(reference('refProcess', 'refDetailObj'));
+                body.push(
+                    reference(
+                        'refProcess',
+                        'refDetailObj',
+                        subProcesses.has(el.id) ? guid('subProcess', el.id) : undefined,
+                    ),
+                );
                 roleNodes = roles(`${ROLE}/${className}`, `${BASE_ROLE}/Process`);
             } else {
                 className = 'FPD_TechnicalResource';
@@ -593,18 +723,16 @@ export function buildAml(
         children.push(...linkNodes);
         children.push(...roles(`${ROLE}/FPD_Process`, `${BASE_ROLE}/Structure`));
 
-        processNodes.push(
-            node(
-                'InternalElement',
-                [
-                    ['Name', proc.name],
-                    ['ID', guid('process', systemKey(proc.system))],
-                    ['RefBaseSystemUnitPath', `${SUC}/FPD_Process`],
-                ],
-                children,
-            ),
+        return node(
+            'InternalElement',
+            [
+                ['Name', proc.name],
+                ['ID', processId(proc)],
+                ['RefBaseSystemUnitPath', `${SUC}/FPD_Process`],
+            ],
+            children,
         );
-    }
+    };
 
     // --- Document ---
     const fileName = options.fileName ?? 'fpd-export.aml';
@@ -632,23 +760,29 @@ export function buildAml(
 
     // A single process is filed under the document's title, several under their
     // own names (made unique, as hierarchy names must be).
+    // The sub-processes follow their process in its hierarchy: the FPD plugin
+    // finds them from there by following the decomposition.
     const usedNames = new Set<string>();
-    processNodes.forEach((processNode, i) => {
-        let name = processes.length === 1 ? oneLine(title) : processNames[i];
+    for (const proc of processes) {
+        let name = processes.length === 1 ? oneLine(title) : proc.name;
         for (let n = 2; usedNames.has(name); n++) {
-            name = `${processNames[i]} (${n})`;
+            name = `${proc.name} (${n})`;
         }
         usedNames.add(name);
         const hierarchy = node(
             'InstanceHierarchy',
             [
                 ['Name', name],
-                ['ID', guid('hierarchy', systemKey(processes[i].system))],
+                ['ID', guid('hierarchy', systemKey(proc.system))],
             ],
-            [{ tag: 'Version', attrs: [], children: [], text: '1.0.0' }, processNode],
+            [
+                { tag: 'Version', attrs: [], children: [], text: '1.0.0' },
+                buildProcess(proc),
+                ...proc.subProcesses.map(buildProcess),
+            ],
         );
         serialize(hierarchy, '  ', lines);
-    });
+    }
 
     lines.push(VDI_FPD_LIBRARIES_XML);
     lines.push('</CAEXFile>');
