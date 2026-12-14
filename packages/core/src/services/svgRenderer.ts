@@ -303,7 +303,7 @@ export function renderSvg(diagram: DiagramLayout): string {
     }
 
     // Compute content bounds
-    const bounds = computeContentBounds(elements, systemLimits);
+    const bounds = computeContentBounds(elements, systemLimits, connections);
     const vb = `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`;
 
     // Compute routing

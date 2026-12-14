@@ -1,6 +1,14 @@
 /** Container model for a complete VDI 3682 process description. */
 
-import { Flow, ProcessOperator, State, SystemLimit, TechnicalResource, Usage } from './fpdModel';
+import {
+    Flow,
+    ModelLayout,
+    ProcessOperator,
+    State,
+    SystemLimit,
+    TechnicalResource,
+    Usage,
+} from './fpdModel';
 
 export interface ProcessModel {
     title: string;
@@ -10,6 +18,8 @@ export interface ProcessModel {
     technicalResources: TechnicalResource[];
     flows: Flow[];
     usages: Usage[];
+    /** Geometry pinned by the document (the `layout` block); absent when everything is automatic. */
+    layout?: ModelLayout;
     errors: string[];
     warnings: string[];
 }

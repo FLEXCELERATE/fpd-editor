@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { validateConnections } from '../validator';
+import { validateConnections, validateConnectivity } from '../validator';
+import { FpdParser } from '../parser';
 import { createProcessModel } from '../../models/processModel';
 import type {
     State,
@@ -205,5 +206,55 @@ describe('validateConnections', () => {
         const errors = validateConnections(model);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('ghost_po'))).toBe(true);
+    });
+});
+
+describe('validateConnectivity', () => {
+    const check = (lines: string[]): string[] =>
+        validateConnectivity(new FpdParser(['@startfpd', ...lines, '@endfpd'].join('\n')).parse());
+
+    it('accepts a model in which every element is connected', () => {
+        expect(
+            check([
+                'product P1 "Raw"',
+                'product P2 "Done"',
+                'process_operator PO1 "Cut"',
+                'technical_resource TR1 "Laser"',
+                'P1 --> PO1',
+                'PO1 --> P2',
+                'PO1 <..> TR1',
+            ]),
+        ).toEqual([]);
+    });
+
+    it('reports elements without any flow or usage, with their line', () => {
+        expect(
+            check([
+                'product P1 "Raw"',
+                'energy E1 "Power"',
+                'process_operator PO1 "Cut"',
+                'process_operator PO2 "Idle"',
+                'technical_resource TR1 "Laser"',
+                'P1 --> PO1',
+            ]),
+        ).toEqual([
+            "Line 3: Energy 'E1' is not connected to any other element",
+            "Line 5: Process operator 'PO2' is not connected to any other element",
+            "Line 6: Technical resource 'TR1' is not connected to any other element",
+        ]);
+    });
+
+    it('counts a flow between two systems as a connection', () => {
+        expect(
+            check([
+                'system "A" {',
+                '  product P1 "Part"',
+                '}',
+                'system "B" {',
+                '  product P2 "Part"',
+                '}',
+                'P1 --> P2',
+            ]),
+        ).toEqual([]);
     });
 });

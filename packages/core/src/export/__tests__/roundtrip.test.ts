@@ -202,3 +202,55 @@ describe('binary and vector exports', () => {
         }
     });
 });
+
+describe('layout block roundtrip', () => {
+    const PINNED = [
+        '@startfpd',
+        'title "Pinned"',
+        'system "A" {',
+        '  product P1 "In"',
+        '  product P2 "Out"',
+        '  process_operator PO1 "Do"',
+        '  technical_resource TR1 "Tool"',
+        '  P1 --> PO1',
+        '  PO1 --> P2',
+        '  PO1 <..> TR1',
+        '}',
+        'layout {',
+        '  system "A" 300,40 400,500.25',
+        '  P1 475,15 50,50',
+        '  PO1 425,200 150,80',
+        '  P1 --> PO1 500,65 500,200',
+        '  PO1 <..> TR1 575,240 700,240 700,300',
+        '}',
+        '@endfpd',
+    ].join('\n');
+
+    it('survives a text export unchanged', () => {
+        const first = svc.parse(PINNED).model;
+        const second = svc.parse(svc.exportText(PINNED)).model;
+        expect(first.errors).toEqual([]);
+        expect(second.layout).toEqual(first.layout);
+        expect(svc.exportText(svc.exportText(PINNED))).toBe(svc.exportText(PINNED));
+    });
+
+    it('is what the diagram shows; the rest stays automatic', () => {
+        const { diagram } = svc.parse(PINNED);
+        const auto = svc.parse(PINNED.replace(/layout \{[\s\S]*?\n\}\n/, '')).diagram;
+        const el = (d: typeof diagram, id: string) => d.elements.find((e) => e.id === id)!;
+
+        expect(el(diagram, 'PO1')).toMatchObject({ x: 425, y: 200, width: 150, height: 80 });
+        expect(diagram.systemLimits[0]).toMatchObject({
+            x: 300,
+            y: 40,
+            width: 400,
+            height: 500.25,
+        });
+        // P2 and TR1 are not pinned.
+        expect(el(diagram, 'P2')).toMatchObject({ x: el(auto, 'P2').x, y: el(auto, 'P2').y });
+
+        const svg = svc.renderSvg(PINNED);
+        expect(svg).toContain('M 500,65 L 500,200');
+        expect(svg).toContain('M 575,240 L 700,240 L 700,300');
+    });
+});

@@ -3,14 +3,14 @@ import { useEffect, useState } from 'react';
 interface ToastMessage {
     id: number;
     text: string;
-    type: 'error' | 'success';
+    type: 'error' | 'success' | 'warning';
 }
 
 let toastId = 0;
 
 const listeners = new Set<(msg: ToastMessage) => void>();
 
-export function showToast(text: string, type: 'error' | 'success' = 'error') {
+export function showToast(text: string, type: 'error' | 'success' | 'warning' = 'error') {
     const msg: ToastMessage = { id: ++toastId, text, type };
     listeners.forEach((fn) => fn(msg));
 }

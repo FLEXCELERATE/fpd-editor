@@ -1,8 +1,15 @@
-/** Export endpoints: SVG, XML, PDF, text. */
+/** Export endpoints: SVG, XML, AutomationML, PDF, text. */
 
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { sourceSchema } from '../schemas.js';
 import '../types.js';
+
+/**
+ * Response header of the AutomationML export: the warnings about what the
+ * document could not take, as a URI-encoded JSON array of strings. Absent when
+ * there are none.
+ */
+export const AML_WARNINGS_HEADER = 'X-FPD-Warnings';
 
 /** Helper that validates the source field and delegates to a handler. */
 function withSourceValidation(
@@ -38,6 +45,18 @@ export async function exportRouter(app: FastifyInstance) {
         withSourceValidation((source, reply) => {
             const xml = service.exportXml(source);
             return reply.type('application/xml').send(xml);
+        }),
+    );
+
+    app.post(
+        '/export/source/aml',
+        withSourceValidation((source, reply) => {
+            const aml = service.buildAml(source);
+            if (aml.warnings.length > 0) {
+                // What was left out of the document. A header value must be ASCII.
+                reply.header(AML_WARNINGS_HEADER, encodeURIComponent(JSON.stringify(aml.warnings)));
+            }
+            return reply.type('application/xml').send(aml.xml);
         }),
     );
 

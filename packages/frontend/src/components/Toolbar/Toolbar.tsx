@@ -6,7 +6,7 @@ import { useEditorContext } from '../../context/EditorContext';
 import type { ProcessModel } from '../../types/fpd';
 
 interface ToolbarProps {
-    onImport: (source: string, model: ProcessModel) => void;
+    onImport: (source: string, model: ProcessModel, importWarnings: string[]) => void;
     onUndo: () => void;
     onRedo: () => void;
     canUndo: boolean;

@@ -96,6 +96,16 @@ export class Lexer {
                 continue;
             }
 
+            if (this.startsNumber()) {
+                this.readNumber();
+                continue;
+            }
+
+            if (ch === '#' && this.isDigit(this.peek(1) ?? '')) {
+                this.readOrdinal();
+                continue;
+            }
+
             // Skip unknown characters
             this.advance();
         }
@@ -260,6 +270,64 @@ export class Lexer {
                 column: startCol,
             });
         }
+    }
+
+    /** Whether a number starts here: `5`, `-5`, `.5` or `-.5`. */
+    private startsNumber(): boolean {
+        let offset = this.peek() === '-' ? 1 : 0;
+        if (this.peek(offset) === '.') offset++;
+        return this.isDigit(this.peek(offset) ?? '');
+    }
+
+    /**
+     * Coordinates of the `layout` block: an optional sign, digits and an optional
+     * fraction. Either side of the dot may be empty (`.5`, `1.`), so that a dot
+     * is never dropped and the digits around it read as a different number.
+     */
+    private readNumber(): void {
+        const startCol = this.column;
+        const start = this.pos;
+        if (this.source[this.pos] === '-') {
+            this.pos++;
+        }
+        while (this.pos < this.source.length && this.isDigit(this.source[this.pos])) {
+            this.pos++;
+        }
+        // A second dot belongs to the usage operator `<..>`, not to the number.
+        if (this.source[this.pos] === '.' && this.source[this.pos + 1] !== '.') {
+            this.pos++;
+            while (this.pos < this.source.length && this.isDigit(this.source[this.pos])) {
+                this.pos++;
+            }
+        }
+        this.column += this.pos - start;
+        this.tokens.push({
+            type: TokenType.NUMBER,
+            value: this.source.substring(start, this.pos),
+            line: this.line,
+            column: startCol,
+        });
+    }
+
+    /** `#2` in the `layout` block: the second of several items written alike. */
+    private readOrdinal(): void {
+        const startCol = this.column;
+        const start = this.pos + 1;
+        this.pos++;
+        while (this.pos < this.source.length && this.isDigit(this.source[this.pos])) {
+            this.pos++;
+        }
+        this.column += this.pos - start + 1;
+        this.tokens.push({
+            type: TokenType.ORDINAL,
+            value: this.source.substring(start, this.pos),
+            line: this.line,
+            column: startCol,
+        });
+    }
+
+    private isDigit(ch: string): boolean {
+        return ch >= '0' && ch <= '9';
     }
 
     private isAlpha(ch: string): boolean {

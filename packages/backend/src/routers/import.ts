@@ -1,4 +1,4 @@
-/** Import endpoint: accept FPD text or VDI 3682 XML. */
+/** Import endpoint: accept FPD text, VDI 3682 XML or AutomationML. */
 
 import { FastifyInstance } from 'fastify';
 import { importSchema } from '../schemas.js';
@@ -19,6 +19,7 @@ export async function importRouter(app: FastifyInstance) {
                 model: result.model,
                 diagram: result.diagram,
                 source: result.source,
+                importWarnings: result.importWarnings,
             };
         } catch (err) {
             request.log.error(err);

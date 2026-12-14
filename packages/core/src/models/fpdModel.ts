@@ -16,6 +16,8 @@ export interface Identification {
     uniqueIdent: string;
     longName?: string;
     shortName?: string;
+    versionNumber?: string;
+    revisionNumber?: string;
 }
 
 export interface State {
@@ -66,4 +68,33 @@ export interface SystemLimit {
     identification: Identification;
     label: string;
     lineNumber?: number;
+}
+
+/** A rectangle on the drawing surface: top-left corner plus size. */
+export interface Bounds {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+/** A point on the drawing surface as `[x, y]`. */
+export type LayoutPoint = [number, number];
+
+/**
+ * Geometry that is fixed by the document instead of computed by the layout
+ * engine. Everything in here is optional per item: whatever has no entry is
+ * placed and routed automatically.
+ */
+export interface ModelLayout {
+    /** Element id -> bounds. */
+    elements: Record<string, Bounds>;
+    /** System limit id -> bounds. */
+    systems: Record<string, Bounds>;
+    /** Flow or usage id -> full path, first point at the source, last at the target. */
+    connections: Record<string, LayoutPoint[]>;
+}
+
+export function createModelLayout(): ModelLayout {
+    return { elements: {}, systems: {}, connections: {} };
 }

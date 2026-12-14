@@ -72,6 +72,10 @@
                 "title": "FPD: Export VDI 3682 XML"
             },
             {
+                "command": "fpd.export.aml",
+                "title": "FPD: Export AutomationML"
+            },
+            {
                 "command": "fpd.export.text",
                 "title": "FPD: Export FPD Text"
             },
@@ -103,6 +107,10 @@
                 },
                 {
                     "command": "fpd.export.xml",
+                    "when": "resourceLangId == fpd"
+                },
+                {
+                    "command": "fpd.export.aml",
                     "when": "resourceLangId == fpd"
                 },
                 {

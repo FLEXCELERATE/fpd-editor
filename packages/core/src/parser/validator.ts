@@ -173,3 +173,38 @@ export function validateConnections(model: ProcessModel): string[] {
 
     return errors;
 }
+
+/**
+ * Elements that take part in no flow and no usage. Such an element says nothing
+ * about the process; it is usually a leftover or a connection still to be drawn.
+ */
+export function validateConnectivity(model: ProcessModel): string[] {
+    const connected = new Set<string>();
+    for (const flow of model.flows) {
+        connected.add(flow.sourceRef);
+        connected.add(flow.targetRef);
+    }
+    for (const usage of model.usages) {
+        connected.add(usage.processOperatorRef);
+        connected.add(usage.technicalResourceRef);
+    }
+
+    const STATE_NAMES: Record<string, string> = {
+        product: 'Product',
+        energy: 'Energy',
+        information: 'Information',
+    };
+    const elements: { id: string; kind: string; lineNumber?: number }[] = [
+        ...model.states.map((s) => ({ ...s, kind: STATE_NAMES[s.stateType] ?? 'State' })),
+        ...model.processOperators.map((po) => ({ ...po, kind: 'Process operator' })),
+        ...model.technicalResources.map((tr) => ({ ...tr, kind: 'Technical resource' })),
+    ];
+
+    return elements
+        .filter((el) => !connected.has(el.id))
+        .sort((a, b) => (a.lineNumber ?? Infinity) - (b.lineNumber ?? Infinity))
+        .map((el) => {
+            const where = el.lineNumber !== undefined ? `Line ${el.lineNumber}: ` : '';
+            return `${where}${el.kind} '${el.id}' is not connected to any other element`;
+        });
+}

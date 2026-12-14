@@ -416,6 +416,43 @@ describe('computeContentBounds', () => {
         expect(b.y + b.height).toBeGreaterThan(sl.y + sl.height);
     });
 
+    it('makes room for a pinned connection path that leaves the elements', () => {
+        const elements = [makeEl('a', 0, 0), makeEl('b', 200, 0)];
+        const plain = computeContentBounds(elements, []);
+        const pinned = computeContentBounds(
+            elements,
+            [],
+            [
+                {
+                    waypoints: [
+                        [-500, -400],
+                        [2000, 1500],
+                    ],
+                },
+                {},
+            ],
+        );
+        expect(pinned.x).toBeLessThanOrEqual(-500);
+        expect(pinned.y).toBeLessThanOrEqual(-400);
+        expect(pinned.x + pinned.width).toBeGreaterThanOrEqual(2000);
+        expect(pinned.y + pinned.height).toBeGreaterThanOrEqual(1500);
+        // A path inside the elements changes nothing.
+        expect(
+            computeContentBounds(
+                elements,
+                [],
+                [
+                    {
+                        waypoints: [
+                            [10, 10],
+                            [20, 20],
+                        ],
+                    },
+                ],
+            ),
+        ).toEqual(plain);
+    });
+
     it('returns only finite values', () => {
         const b = computeContentBounds(
             [makeEl('a', -500, -500), makeEl('b', 1000, 1000)],

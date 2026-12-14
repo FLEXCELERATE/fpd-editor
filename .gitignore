@@ -45,3 +45,6 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Local MCP server config (machine-specific paths)
+.mcp.json

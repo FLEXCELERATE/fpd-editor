@@ -71,6 +71,11 @@ export interface LayoutConnection {
     sourceSide?: string;
     targetSide?: string;
     lineNumber?: number;
+    /**
+     * A path fixed by the document (the `layout` block). When present the router
+     * leaves the connection alone and draws exactly these points.
+     */
+    waypoints?: Array<[number, number]>;
 }
 
 export interface SystemLimitRect {
@@ -2058,10 +2063,49 @@ export function computeLayout(model: ProcessModel, config?: LayoutConfig): Diagr
         });
     }
 
+    return _applyPinnedLayout(
+        {
+            elements: _deduplicateElements(allElements),
+            connections: allConnections,
+            systemLimits: systemLimitsResult,
+            systemLimit: systemLimitsResult.length > 0 ? systemLimitsResult[0] : null,
+        },
+        model,
+    );
+}
+
+/**
+ * Overlay the geometry the document pins (`model.layout`) on the computed
+ * layout. Whatever the document does not mention keeps its computed place, so a
+ * partly pinned diagram still comes out complete.
+ */
+function _applyPinnedLayout(diagram: DiagramLayout, model: ProcessModel): DiagramLayout {
+    const pinned = model.layout;
+    if (!pinned) {
+        return diagram;
+    }
+
+    const elements = diagram.elements.map((el) => {
+        const b = pinned.elements[el.id];
+        return b ? { ...el, x: b.x, y: b.y, width: b.width, height: b.height } : el;
+    });
+
+    const systemLimits = diagram.systemLimits.map((sl) => {
+        const b = sl.id !== undefined ? pinned.systems[sl.id] : undefined;
+        return b ? { ...sl, x: b.x, y: b.y, width: b.width, height: b.height } : sl;
+    });
+
+    const connections = diagram.connections.map((conn) => {
+        const points = pinned.connections[conn.id];
+        return points && points.length >= 2
+            ? { ...conn, waypoints: points.map(([x, y]) => [x, y] as [number, number]) }
+            : conn;
+    });
+
     return {
-        elements: _deduplicateElements(allElements),
-        connections: allConnections,
-        systemLimits: systemLimitsResult,
-        systemLimit: systemLimitsResult.length > 0 ? systemLimitsResult[0] : null,
+        elements,
+        connections,
+        systemLimits,
+        systemLimit: systemLimits.length > 0 ? systemLimits[0] : null,
     };
 }

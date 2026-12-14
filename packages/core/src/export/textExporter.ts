@@ -109,6 +109,95 @@ function exportElementsForSystem(
     return [...declarations, ...connections];
 }
 
+/** Coordinates with at most two decimals and no trailing zeros. */
+function num(value: number): string {
+    return String(Math.round(value * 100) / 100);
+}
+
+/**
+ * The `layout` block: pinned geometry, in the order the parser will meet the
+ * items again. Identical connections and equally named systems are told apart
+ * by that order; where an earlier one of them has no entry, the entry says
+ * which one it is (`#2`).
+ */
+function exportLayout(model: ProcessModel): string[] {
+    const layout = model.layout;
+    if (!layout) {
+        return [];
+    }
+    const entries: string[] = [];
+    // Per label or connection text: how many there are so far, and how many of
+    // them got an entry. The parser hands an entry without `#n` to the first one
+    // that has none yet.
+    const seen = new Map<string, { all: number; written: number }>();
+    const count = (key: string): { all: number; written: number } => {
+        const c = seen.get(key) ?? { all: 0, written: 0 };
+        seen.set(key, c);
+        c.all++;
+        return c;
+    };
+    const ordinal = (c: { all: number; written: number }): string =>
+        ++c.written === c.all ? '' : ` #${c.all}`;
+    const systemOrder: (string | undefined)[] = [
+        ...model.systemLimits.map((sl) => sl.id),
+        undefined,
+    ];
+
+    for (const sl of model.systemLimits) {
+        const b = layout.systems[sl.id];
+        const c = count(`system ${sl.label}`);
+        if (b) {
+            entries.push(
+                `  system "${escapeLabel(sl.label)}"${ordinal(c)} ${num(b.x)},${num(b.y)} ${num(b.width)},${num(b.height)}`,
+            );
+        }
+    }
+
+    const elements = [...model.states, ...model.processOperators, ...model.technicalResources];
+    for (const systemId of systemOrder) {
+        for (const el of elements) {
+            const b = layout.elements[el.id];
+            if (b && el.systemId === systemId) {
+                entries.push(`  ${el.id} ${num(b.x)},${num(b.y)} ${num(b.width)},${num(b.height)}`);
+            }
+        }
+    }
+
+    const path = (id: string): string | undefined => {
+        const points = layout.connections[id];
+        if (!points || points.length < 2) {
+            return undefined;
+        }
+        return points.map(([x, y]) => `${num(x)},${num(y)}`).join(' ');
+    };
+    for (const systemId of systemOrder) {
+        for (const flow of model.flows) {
+            if (flow.systemId !== systemId) continue;
+            const operator = FLOW_TYPE_OPERATORS[flow.flowType || 'flow'] || '-->';
+            const text = `${flow.sourceRef} ${operator} ${flow.targetRef}`;
+            const c = count(text);
+            const p = path(flow.id);
+            if (p !== undefined) {
+                entries.push(`  ${text}${ordinal(c)} ${p}`);
+            }
+        }
+        for (const usage of model.usages) {
+            if (usage.systemId !== systemId) continue;
+            const text = `${usage.processOperatorRef} <..> ${usage.technicalResourceRef}`;
+            const c = count(text);
+            const p = path(usage.id);
+            if (p !== undefined) {
+                entries.push(`  ${text}${ordinal(c)} ${p}`);
+            }
+        }
+    }
+
+    if (entries.length === 0) {
+        return [];
+    }
+    return ['layout {', ...entries, '}'];
+}
+
 export function exportText(model: ProcessModel): string {
     const lines: string[] = [];
     lines.push('@startfpd');
@@ -152,6 +241,12 @@ export function exportText(model: ProcessModel): string {
         // Flat export (no systems)
         const flatLines = exportElementsForSystem(model, undefined, '');
         lines.push(...flatLines);
+        lines.push('');
+    }
+
+    const layoutLines = exportLayout(model);
+    if (layoutLines.length > 0) {
+        lines.push(...layoutLines);
         lines.push('');
     }
 

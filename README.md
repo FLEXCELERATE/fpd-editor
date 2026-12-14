@@ -123,7 +123,7 @@ npx vsce publish --no-dependencies
 
 ## AI Skill (CLI)
 
-The `fpd` CLI lets AI agents such as Claude Code or GitHub Copilot write, edit, validate and export FPDs in any project — no editor or backend needed. The agent writes the `.fpd` text; the CLI checks it and renders SVG, PDF or VDI 3682 XML. A skill file (`SKILL.md`) teaches the agent the syntax and the VDI 3682 rules.
+The `fpd` CLI lets AI agents such as Claude Code or GitHub Copilot write, edit, validate and export FPDs in any project — no editor or backend needed. The agent writes the `.fpd` text; the CLI checks it and renders SVG, PDF, VDI 3682 XML or AutomationML. A skill file (`SKILL.md`) teaches the agent the syntax and the VDI 3682 rules.
 
 The skill and the bundled CLI ship with the VS Code extension, which copies them into your project (see [VS Code Extension](#vs-code-extension) → AI Skill). Requires Node.js 20+. Then just ask, e.g. _"Create an FPD for the dosing module in spec.md"_ or _"Export anlage.fpd as PDF and XML"_.
 
@@ -139,11 +139,11 @@ The source lives in `packages/cli` and `packages/vscode-extension/skill/fpd/SKIL
 
 ## Usage
 
-| Panel       | Function                                               |
-| ----------- | ------------------------------------------------------ |
-| **Left**    | Monaco text editor — write FPD code here               |
-| **Right**   | Live SVG diagram preview                               |
-| **Toolbar** | Export (XML, PDF, SVG, PNG, Text) and import FPD files |
+| Panel       | Function                                                                                  |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| **Left**    | Monaco text editor — write FPD code here                                                  |
+| **Right**   | Live SVG diagram preview                                                                  |
+| **Toolbar** | Export (XML, AutomationML, PDF, SVG, PNG, Text) and import FPD, XML or AutomationML files |
 
 The diagram updates automatically as you type.
 
@@ -200,6 +200,22 @@ Usage: `product P1 "Label" @boundary-left`
 | `-.->`   | Alternative Flow | State <-> ProcessOperator             |
 | `==>`    | Parallel Flow    | State <-> ProcessOperator             |
 | `<..>`   | Usage            | ProcessOperator <-> TechnicalResource |
+
+### Layout Block
+
+The diagram is laid out automatically. A `layout` block pins positions where the drawing has to stay as it is, for example after importing an AutomationML file that was drawn in another tool. Everything the block does not mention is still placed and routed automatically.
+
+```fpd
+layout {
+  system "Reactor" 100,100 600,400      // x,y width,height
+  P1 75,250 50,50                       // x,y width,height
+  P1 --> PO1 125,275 200,275 200,300    // every point of the path
+}
+```
+
+Systems of the same name and connections written alike are taken in their order in the document. Where an earlier one has no entry, `#n` says which one is meant: `system "Cell" #2 900,50 300,300` pins the second system called "Cell". Outside the block, `layout` stays an ordinary word and may be used as an element id.
+
+Remove the block to return to the automatic layout.
 
 ## Examples
 
@@ -285,6 +301,7 @@ This example demonstrates a typical modular process module as used in pharmaceut
 ## Export Formats
 
 - **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682)
+- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in three attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation), `FPDEditor_Flow` (direction, kind and drawn line of a flow between systems) and `FPDEditor_NoSystem` (marks the process that holds the elements standing outside every system). A model exported and imported again is unchanged, drawing included. A state can refer to one state of another system only, so a flow between two systems whose states both already refer elsewhere is left out; the export says so (CLI output, a notice in the web app and in VS Code, the `X-FPD-Warnings` response header of the backend). Import is supported as well; decomposition and characteristics are not imported yet, and the import says what it left out
 - **PDF** — Document export with diagram rendering
 - **SVG** — Scalable vector graphic of the diagram
 - **PNG** — Raster image of the diagram
