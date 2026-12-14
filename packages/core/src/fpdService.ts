@@ -9,6 +9,8 @@ import { exportText } from './export/textExporter';
 import { exportXml } from './export/xmlExporter';
 import { exportPdf, PdfOptions } from './export/pdfExporter';
 import { detectFormat, importXml } from './import/xmlImporter';
+import { exportAml } from './aml/amlExporter';
+import { importAml } from './aml/amlImporter';
 
 export interface ParseResult {
     model: ProcessModel;
@@ -53,13 +55,19 @@ export class FpdService {
         return exportXml(model);
     }
 
+    /** Export FPD source text to AutomationML (VDI_FPD domain library), layout included. */
+    exportAml(source: string, fileName?: string): string {
+        const { model, diagram } = this.parse(source);
+        return exportAml(model, diagram, { fileName });
+    }
+
     /** Export (reformat) FPD source text. */
     exportText(source: string): string {
         const { model } = this.parse(source);
         return exportText(model);
     }
 
-    /** Import a file (text or XML) and return model, diagram, and generated FPD source. */
+    /** Import a file (text, XML or AutomationML) and return model, diagram, and generated FPD source. */
     importFile(
         content: string,
         filename: string,
@@ -69,7 +77,12 @@ export class FpdService {
         let model: ProcessModel;
         let source: string;
 
-        if (format === 'xml') {
+        if (format === 'aml') {
+            const result = importAml(content);
+            model = result.model;
+            source = result.source;
+            model.warnings.push(...result.warnings);
+        } else if (format === 'xml') {
             const result = importXml(content);
             model = result.model;
             source = result.source;

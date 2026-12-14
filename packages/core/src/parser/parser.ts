@@ -1,9 +1,12 @@
 /** Parser that converts a token stream into a ProcessModel. */
 
 import {
+    Bounds,
+    createModelLayout,
     Flow,
     FlowType,
     Identification,
+    LayoutPoint,
     ProcessOperator,
     State,
     StatePlacement,
@@ -34,6 +37,20 @@ const FLOW_TOKEN_MAP: ReadonlyMap<TokenType, FlowType> = new Map([
     [TokenType.PARALLEL_FLOW, 'parallelFlow'],
 ]);
 
+/** Connection operators as written in the text, by token type. */
+const OPERATOR_TEXT: ReadonlyMap<TokenType, string> = new Map([
+    [TokenType.FLOW, '-->'],
+    [TokenType.ALTERNATIVE_FLOW, '-.->'],
+    [TokenType.PARALLEL_FLOW, '==>'],
+    [TokenType.USAGE, '<..>'],
+]);
+
+/** One entry of the `layout` block, resolved against the model after parsing. */
+type LayoutEntry =
+    | { kind: 'element'; id: string; numbers: number[]; line: number }
+    | { kind: 'system'; label: string; numbers: number[]; line: number }
+    | { kind: 'connection'; key: string; numbers: number[]; line: number };
+
 /** Maps annotation strings to StatePlacement values */
 const ANNOTATION_MAP: Record<string, StatePlacement> = {
     '@boundary': 'boundary',
@@ -54,6 +71,7 @@ export class FpdParser {
     private usageCounter = 0;
     private currentSystemId: string | null = null;
     private systemCounter = 0;
+    private layoutEntries: LayoutEntry[] = [];
 
     constructor(source: string) {
         this.source = source;
@@ -80,6 +98,8 @@ export class FpdParser {
             this.model.errors.push('Missing @endfpd delimiter');
         }
 
+        this.resolveLayout();
+
         return this.model;
     }
 
@@ -98,6 +118,8 @@ export class FpdParser {
                 this.parseTitle();
             } else if (token.value === 'system') {
                 this.parseSystemBlock();
+            } else if (token.value === 'layout') {
+                this.parseLayoutBlock();
             } else if (ELEMENT_KEYWORDS.has(token.value)) {
                 this.parseElementDecl();
             } else {
@@ -195,6 +217,209 @@ export class FpdParser {
         // Restore the enclosing system id (null at top level) so elements
         // following a nested block still belong to the outer system.
         this.currentSystemId = outerSystemId;
+    }
+
+    // -- Layout block --
+
+    /**
+     * `layout { ... }` pins geometry that would otherwise be computed:
+     *
+     *     P1 100,25 50,50                     element: x,y width,height
+     *     system "Fabrication" 350,50 650,700 system limit: x,y width,height
+     *     P1 --> PO1 675,75 675,360           connection: every point of its path
+     *
+     * Commas are optional. Entries are only collected here and resolved once the
+     * whole document is read, so the block may stand anywhere at the top level.
+     */
+    private parseLayoutBlock(): void {
+        const layoutToken = this.current();
+        if (this.currentSystemId !== null) {
+            this.model.errors.push(
+                `Line ${layoutToken.line}: layout cannot be used inside a system block`,
+            );
+        }
+        this.advance(); // consume 'layout'
+
+        if (!this.check(TokenType.LBRACE)) {
+            this.model.errors.push(`Line ${layoutToken.line}: Expected '{' after 'layout'`);
+            return;
+        }
+        this.advance();
+        this.skipTrivial();
+
+        while (
+            !this.check(TokenType.RBRACE) &&
+            !this.check(TokenType.EOF) &&
+            !this.check(TokenType.END_FPD)
+        ) {
+            this.parseLayoutEntry();
+            this.skipTrivial();
+        }
+
+        if (this.check(TokenType.RBRACE)) {
+            this.advance();
+        } else {
+            this.model.errors.push(`Line ${layoutToken.line}: Missing '}' for layout block`);
+        }
+    }
+
+    private parseLayoutEntry(): void {
+        const first = this.current();
+        const line = first.line;
+
+        if (first.type === TokenType.KEYWORD && first.value === 'system') {
+            this.advance();
+            if (!this.check(TokenType.STRING)) {
+                this.model.errors.push(`Line ${line}: Expected string after 'system'`);
+                this.skipLine();
+                return;
+            }
+            const label = this.advance().value;
+            this.layoutEntries.push({ kind: 'system', label, numbers: this.readNumbers(), line });
+            return;
+        }
+
+        if (first.type !== TokenType.IDENTIFIER) {
+            this.model.errors.push(`Line ${line}: Expected an element, connection or system`);
+            this.skipLine();
+            return;
+        }
+        this.advance();
+
+        const operator = OPERATOR_TEXT.get(this.current().type);
+        if (operator !== undefined) {
+            this.advance();
+            if (!this.check(TokenType.IDENTIFIER)) {
+                this.model.errors.push(
+                    `Line ${line}: Expected identifier after connection operator`,
+                );
+                this.skipLine();
+                return;
+            }
+            const target = this.advance().value;
+            this.layoutEntries.push({
+                kind: 'connection',
+                key: `${first.value} ${operator} ${target}`,
+                numbers: this.readNumbers(),
+                line,
+            });
+            return;
+        }
+
+        this.layoutEntries.push({
+            kind: 'element',
+            id: first.value,
+            numbers: this.readNumbers(),
+            line,
+        });
+    }
+
+    private readNumbers(): number[] {
+        const numbers: number[] = [];
+        while (this.check(TokenType.NUMBER)) {
+            numbers.push(Number(this.advance().value));
+        }
+        return numbers;
+    }
+
+    private skipLine(): void {
+        while (
+            !this.check(TokenType.NEWLINE) &&
+            !this.check(TokenType.RBRACE) &&
+            !this.check(TokenType.EOF)
+        ) {
+            this.advance();
+        }
+    }
+
+    /** Turn the collected `layout` entries into `model.layout`. */
+    private resolveLayout(): void {
+        if (this.layoutEntries.length === 0) {
+            return;
+        }
+        const layout = createModelLayout();
+
+        const toBounds = (entry: LayoutEntry, what: string): Bounds | undefined => {
+            const n = entry.numbers;
+            if (n.length !== 4 || n[2] <= 0 || n[3] <= 0) {
+                this.model.errors.push(
+                    `Line ${entry.line}: ${what} needs x,y and a positive width,height`,
+                );
+                return undefined;
+            }
+            return { x: n[0], y: n[1], width: n[2], height: n[3] };
+        };
+
+        // Connections are addressed as written; identical ones by their order.
+        const connectionIds = new Map<string, string[]>();
+        const register = (key: string, id: string): void => {
+            const list = connectionIds.get(key);
+            if (list) list.push(id);
+            else connectionIds.set(key, [id]);
+        };
+        for (const flow of this.model.flows) {
+            const op =
+                flow.flowType === 'alternativeFlow'
+                    ? '-.->'
+                    : flow.flowType === 'parallelFlow'
+                      ? '==>'
+                      : '-->';
+            register(`${flow.sourceRef} ${op} ${flow.targetRef}`, flow.id);
+        }
+        for (const usage of this.model.usages) {
+            register(`${usage.processOperatorRef} <..> ${usage.technicalResourceRef}`, usage.id);
+        }
+        const systemIds = new Map<string, string[]>();
+        for (const sl of this.model.systemLimits) {
+            const list = systemIds.get(sl.label);
+            if (list) list.push(sl.id);
+            else systemIds.set(sl.label, [sl.id]);
+        }
+
+        for (const entry of this.layoutEntries) {
+            if (entry.kind === 'element') {
+                if (!this.elementIds.has(entry.id)) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: Element '${entry.id}' is not defined`,
+                    );
+                    continue;
+                }
+                const bounds = toBounds(entry, `Element '${entry.id}'`);
+                if (bounds) layout.elements[entry.id] = bounds;
+            } else if (entry.kind === 'system') {
+                const id = systemIds.get(entry.label)?.shift();
+                if (id === undefined) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: System "${entry.label}" is not defined`,
+                    );
+                    continue;
+                }
+                const bounds = toBounds(entry, `System "${entry.label}"`);
+                if (bounds) layout.systems[id] = bounds;
+            } else {
+                const id = connectionIds.get(entry.key)?.shift();
+                if (id === undefined) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: Connection '${entry.key}' is not defined`,
+                    );
+                    continue;
+                }
+                const n = entry.numbers;
+                if (n.length < 4 || n.length % 2 !== 0) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: Connection '${entry.key}' needs at least two x,y points`,
+                    );
+                    continue;
+                }
+                const points: LayoutPoint[] = [];
+                for (let i = 0; i < n.length; i += 2) {
+                    points.push([n[i], n[i + 1]]);
+                }
+                layout.connections[id] = points;
+            }
+        }
+
+        this.model.layout = layout;
     }
 
     // -- Element declarations --

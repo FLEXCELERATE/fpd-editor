@@ -1,7 +1,7 @@
 /** Dropdown menu for exporting diagrams in various formats. */
 
 import { useCallback, useState } from 'react';
-import { exportXml, exportText, downloadBlob } from '../../services/api';
+import { exportXml, exportAml, exportText, downloadBlob } from '../../services/api';
 import { exportSvgToPdf, exportSvgToSvg, exportSvgToPng } from '../../services/pdfExport';
 import { useEditorContext } from '../../context/EditorContext';
 import { showToast } from '../Toast/Toast';
@@ -11,10 +11,11 @@ interface ExportMenuProps {
     processTitle?: string;
 }
 
-type ExportFormat = 'xml' | 'text' | 'pdf' | 'svg' | 'png';
+type ExportFormat = 'xml' | 'aml' | 'text' | 'pdf' | 'svg' | 'png';
 
 const FORMAT_LABELS: Record<ExportFormat, string> = {
     xml: 'Export VDI 3682 XML',
+    aml: 'Export AutomationML',
     text: 'Export FPD Text',
     pdf: 'Export PDF Document',
     svg: 'Export SVG Image',
@@ -23,6 +24,7 @@ const FORMAT_LABELS: Record<ExportFormat, string> = {
 
 const FORMAT_EXTENSIONS: Record<ExportFormat, string> = {
     xml: '.xml',
+    aml: '.aml',
     text: '.fpd',
     pdf: '.pdf',
     svg: '.svg',
@@ -66,11 +68,16 @@ export function ExportMenu({ getSvgElement, processTitle }: ExportMenuProps) {
                         await exportSvgToPng({ svgElement: svgEl, filename: fname });
                     }
                 } else {
-                    // XML and text export through backend API
+                    // XML, AutomationML and text export through the core service
                     if (!source.trim()) return;
-                    const exportFn = format === 'xml' ? exportXml : exportText;
-                    const blob = await exportFn(source);
-                    downloadBlob(blob, baseFilename + FORMAT_EXTENSIONS[format]);
+                    const fname = baseFilename + FORMAT_EXTENSIONS[format];
+                    const blob =
+                        format === 'xml'
+                            ? await exportXml(source)
+                            : format === 'aml'
+                              ? await exportAml(source, fname)
+                              : await exportText(source);
+                    downloadBlob(blob, fname);
                 }
             } catch (err) {
                 const message = err instanceof Error ? err.message : 'Export failed';

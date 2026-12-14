@@ -1,4 +1,4 @@
-/** Button that triggers file import for FPD text or XML files. */
+/** Button that triggers file import for FPD text, VDI 3682 XML or AutomationML files. */
 
 import { useCallback, useRef, useState } from 'react';
 import { importFile } from '../../services/api';
@@ -10,7 +10,7 @@ interface ImportButtonProps {
     disabled?: boolean;
 }
 
-const ACCEPTED_TYPES = '.fpd,.fpb,.txt,.xml';
+const ACCEPTED_TYPES = '.fpd,.fpb,.txt,.xml,.aml';
 
 export function ImportButton({ onImport, disabled }: ImportButtonProps) {
     const inputRef = useRef<HTMLInputElement>(null);

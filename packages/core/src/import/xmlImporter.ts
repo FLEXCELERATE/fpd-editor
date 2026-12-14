@@ -2,305 +2,14 @@
  * XML importer for VDI 3682 Formalized Process Description files.
  *
  * Faithfully ported from the Python backend (import_file.py).
- * Uses a minimal regex-based XML parser to avoid external dependencies.
  */
 
 import type { FlowType, StateType } from '../models/fpdModel';
 import { STATE_TYPE_MAP, FLOW_TYPE_MAP } from '../models/constants';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { exportText } from '../export/textExporter';
-
-// ---------------------------------------------------------------------------
-// Minimal XML helper (no external deps, no DOMParser)
-// ---------------------------------------------------------------------------
-
-/**
- * Safety limits for the hand-rolled parser.
- *
- * The recursive `parseElement` routine is worse than linear on deeply nested
- * input (each level re-scans for its matching close tag), so a small but
- * pathologically nested document could otherwise pin the event loop for a long
- * time. Real VDI 3682 files nest only a handful of levels deep and contain far
- * fewer than this many tags, so these ceilings are generous for valid input
- * while rejecting denial-of-service payloads up front.
- */
-const MAX_XML_DEPTH = 64;
-const MAX_XML_TAGS = 100_000;
-
-/**
- * Cheap linear pre-scan that rejects documents whose nesting depth or tag count
- * exceeds the safety limits, before the (super-linear) recursive parser runs.
- *
- * This is a guard, not a validator: it deliberately over-approximates by
- * counting tag-like tokens with a single regex. Miscounting on exotic input
- * only affects the guard, never the parsed result, and cannot make a
- * shallow/normal document trip the limits.
- */
-function assertXmlWithinLimits(s: string): void {
-    const tagRe = /<(\/?)([a-zA-Z_][\w:.-]*)[^>]*?(\/?)>/g;
-    let depth = 0;
-    let tagCount = 0;
-    let m: RegExpExecArray | null;
-    while ((m = tagRe.exec(s)) !== null) {
-        tagCount++;
-        if (tagCount > MAX_XML_TAGS) {
-            throw new Error(`too many elements (limit ${MAX_XML_TAGS})`);
-        }
-        const isClose = m[1] === '/';
-        const selfClosing = m[3] === '/';
-        if (isClose) {
-            if (depth > 0) depth--;
-        } else if (!selfClosing) {
-            depth++;
-            if (depth > MAX_XML_DEPTH) {
-                throw new Error(`nesting too deep (limit ${MAX_XML_DEPTH})`);
-            }
-        }
-    }
-}
-
-interface XmlElement {
-    tag: string; // local name (namespace prefix stripped)
-    fullTag: string; // original tag including prefix
-    attrs: Record<string, string>;
-    children: XmlElement[];
-    text: string; // direct text content
-}
-
-/**
- * Strip namespace prefix from a tag name.
- * "fpb:state" -> "state", "state" -> "state"
- */
-function stripNs(tag: string): string {
-    const idx = tag.indexOf(':');
-    return idx >= 0 ? tag.substring(idx + 1) : tag;
-}
-
-/**
- * Parse XML attribute string into a record.
- * Handles both single and double quoted attribute values.
- */
-function parseAttrs(attrString: string): Record<string, string> {
-    const attrs: Record<string, string> = {};
-    const re = /([a-zA-Z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(attrString)) !== null) {
-        attrs[m[1]] = decodeXmlEntities(m[2] ?? m[3]);
-    }
-    return attrs;
-}
-
-const NAMED_XML_ENTITIES: Record<string, string> = {
-    '&lt;': '<',
-    '&gt;': '>',
-    '&quot;': '"',
-    '&apos;': "'",
-    '&amp;': '&',
-};
-
-/**
- * Decode XML character entities in a single pass so that `&amp;` is never
- * decoded before other entities (e.g. `&amp;lt;` must yield the literal
- * `&lt;`, not `<`). Supports the five named XML entities plus decimal
- * (`&#10;`) and hexadecimal (`&#x2026;`) character references.
- */
-function decodeXmlEntities(s: string): string {
-    return s.replace(/&(?:lt|gt|quot|apos|amp|#x[0-9a-fA-F]+|#[0-9]+);/g, (entity) => {
-        const named = NAMED_XML_ENTITIES[entity];
-        if (named !== undefined) {
-            return named;
-        }
-        const isHex = entity.startsWith('&#x');
-        const codePoint = parseInt(entity.slice(isHex ? 3 : 2, -1), isHex ? 16 : 10);
-        // Leave references to invalid code points untouched.
-        return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
-    });
-}
-
-/**
- * Very simple recursive-descent XML parser.
- *
- * Limitations (acceptable for VDI 3682 XML):
- *   - No CDATA support
- *   - No processing instruction support beyond <?xml ... ?>
- *   - No comment nesting
- *   - Namespace prefixes are stripped for matching, but preserved in fullTag
- */
-function parseXml(xml: string): XmlElement {
-    // Strip XML declaration and comments
-    let s = xml.replace(/<\?xml[^?]*\?>/g, '');
-    s = s.replace(/<!--[\s\S]*?-->/g, '');
-    s = s.trim();
-
-    // Reject pathologically nested / oversized input before the recursive parse.
-    assertXmlWithinLimits(s);
-
-    const elements = parseChildren(s);
-    if (elements.length === 0) {
-        throw new Error('Invalid XML: no root element found');
-    }
-    return elements[0];
-}
-
-/**
- * Parse a string that may contain multiple sibling XML elements
- * and return them as an array.
- */
-function parseChildren(s: string): XmlElement[] {
-    const results: XmlElement[] = [];
-    let pos = 0;
-
-    while (pos < s.length) {
-        // Skip whitespace
-        while (pos < s.length && /\s/.test(s[pos])) pos++;
-        if (pos >= s.length) break;
-
-        if (s[pos] !== '<') {
-            // Text node - skip until next tag
-            pos++;
-            continue;
-        }
-
-        // Skip closing tags at this level (shouldn't happen in well-formed calls)
-        if (s[pos + 1] === '/') break;
-
-        const elem = parseElement(s, pos);
-        if (elem) {
-            results.push(elem.element);
-            pos = elem.endPos;
-        } else {
-            pos++;
-        }
-    }
-
-    return results;
-}
-
-function parseElement(s: string, start: number): { element: XmlElement; endPos: number } | null {
-    // Match opening tag: <tagname attrs...> or <tagname attrs.../>
-    const openTagRe =
-        /^<([a-zA-Z_][\w:.-]*)((?:\s+[a-zA-Z_][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/;
-    const sub = s.substring(start);
-    const m = openTagRe.exec(sub);
-    if (!m) return null;
-
-    const fullTag = m[1];
-    const tag = stripNs(fullTag);
-    const attrs = parseAttrs(m[2]);
-    const selfClosing = m[3] === '/';
-    const afterOpen = start + m[0].length;
-
-    if (selfClosing) {
-        return {
-            element: { tag, fullTag, attrs, children: [], text: '' },
-            endPos: afterOpen,
-        };
-    }
-
-    // Find matching close tag, accounting for nesting of same tag
-    const closeTag = `</${fullTag}>`;
-    let depth = 1;
-    let pos = afterOpen;
-    while (pos < s.length && depth > 0) {
-        const nextOpen = s.indexOf(`<${fullTag}`, pos);
-        const nextClose = s.indexOf(closeTag, pos);
-
-        if (nextClose === -1) {
-            // Malformed XML - just take everything
-            break;
-        }
-
-        if (nextOpen !== -1 && nextOpen < nextClose) {
-            // Check if this is actually an opening tag (not a different tag starting with same prefix)
-            const charAfter = s[nextOpen + fullTag.length + 1];
-            if (
-                charAfter === '>' ||
-                charAfter === ' ' ||
-                charAfter === '/' ||
-                charAfter === '\t' ||
-                charAfter === '\n' ||
-                charAfter === '\r'
-            ) {
-                depth++;
-            }
-            pos = nextOpen + 1;
-        } else {
-            depth--;
-            if (depth === 0) {
-                const innerContent = s.substring(afterOpen, nextClose);
-                const children = parseChildren(innerContent);
-
-                // Extract direct text content (text not inside child elements)
-                let text = innerContent;
-                // Remove child elements from text to get direct text
-                text = text
-                    .replace(/<[a-zA-Z_][\w:.-]*[\s\S]*?(?:\/>|<\/[a-zA-Z_][\w:.-]*>)/g, '')
-                    .trim();
-                text = decodeXmlEntities(text);
-
-                return {
-                    element: { tag, fullTag, attrs, children, text },
-                    endPos: nextClose + closeTag.length,
-                };
-            }
-            pos = nextClose + 1;
-        }
-    }
-
-    // Fallback: malformed
-    return {
-        element: { tag, fullTag, attrs, children: [], text: '' },
-        endPos: s.length,
-    };
-}
-
-// ---------------------------------------------------------------------------
-// XmlElement query helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Find a direct child element by local tag name.
- */
-function findChild(elem: XmlElement, localTag: string): XmlElement | undefined {
-    return elem.children.find((c) => c.tag === localTag);
-}
-
-/**
- * Find all direct children by local tag name.
- */
-function findChildren(elem: XmlElement, localTag: string): XmlElement[] {
-    return elem.children.filter((c) => c.tag === localTag);
-}
-
-/**
- * Recursively find all descendant elements matching a local tag name.
- */
-function findAll(elem: XmlElement, localTag: string): XmlElement[] {
-    const results: XmlElement[] = [];
-    function walk(e: XmlElement): void {
-        if (e.tag === localTag) {
-            results.push(e);
-        }
-        for (const child of e.children) {
-            walk(child);
-        }
-    }
-    walk(elem);
-    return results;
-}
-
-/**
- * Find a descendant via a dot-separated path of local tag names.
- * E.g., findPath(root, 'states.state') finds the first <state> inside <states>.
- */
-function findFirst(elem: XmlElement, localTag: string): XmlElement | undefined {
-    if (elem.tag === localTag) return elem;
-    for (const child of elem.children) {
-        const found = findFirst(child, localTag);
-        if (found) return found;
-    }
-    return undefined;
-}
+import { isAmlContent } from '../aml/amlImporter';
+import { XmlElement, parseXml, findChild, findChildren, findAll, findFirst } from '../xml/miniXml';
 
 // ---------------------------------------------------------------------------
 // Type maps (imported from shared constants)
@@ -626,21 +335,24 @@ function parseXmlHsu(root: XmlElement): ProcessModel {
 /**
  * Detect file format from filename extension and content.
  *
- * @returns 'text' for FPD text files, 'xml' for VDI 3682 XML files.
+ * @returns 'text' for FPD text files, 'xml' for VDI 3682 XML files, 'aml' for
+ *   AutomationML (CAEX) documents, whatever their extension.
  * @throws Error if format cannot be determined.
  */
-export function detectFormat(filename: string, content: string): 'text' | 'xml' {
+export function detectFormat(filename: string, content: string): 'text' | 'xml' | 'aml' {
     const lowerName = filename.toLowerCase();
-    if (lowerName.endsWith('.xml')) return 'xml';
+    if (lowerName.endsWith('.aml')) return 'aml';
+    if (lowerName.endsWith('.xml')) return isAmlContent(content) ? 'aml' : 'xml';
     if (lowerName.endsWith('.fpd') || lowerName.endsWith('.fpb') || lowerName.endsWith('.txt'))
         return 'text';
 
     // Fallback: inspect content
     const stripped = content.trim();
+    if (isAmlContent(stripped)) return 'aml';
     if (stripped.startsWith('<?xml') || stripped.startsWith('<')) return 'xml';
     if (stripped.includes('@startfpd')) return 'text';
 
-    throw new Error('Unable to detect file format. Use .fpd, .txt, or .xml extension.');
+    throw new Error('Unable to detect file format. Use .fpd, .txt, .xml or .aml extension.');
 }
 
 /**

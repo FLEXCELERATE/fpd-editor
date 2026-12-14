@@ -117,6 +117,27 @@ describe('POST /api/render/svg', () => {
     });
 });
 
+describe('POST /api/export/source/aml', () => {
+    it('returns AutomationML that the import endpoint reads back', async () => {
+        const res = await app.inject({
+            method: 'POST',
+            url: '/api/export/source/aml',
+            payload: { source: VALID_SOURCE },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['content-type']).toContain('application/xml');
+        expect(res.body).toContain('<CAEXFile');
+
+        const back = await app.inject({
+            method: 'POST',
+            url: '/api/import',
+            payload: { content: res.body, filename: 'roundtrip.aml' },
+        });
+        expect(back.statusCode).toBe(200);
+        expect(back.json().source).toContain('@startfpd');
+    });
+});
+
 describe('POST /api/export/source/xml', () => {
     it('returns 200 with XML for valid source', async () => {
         const res = await app.inject({

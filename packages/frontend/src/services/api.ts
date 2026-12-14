@@ -36,6 +36,10 @@ export async function exportXml(source: string): Promise<Blob> {
     return new Blob([service.exportXml(source)], { type: 'application/xml' });
 }
 
+export async function exportAml(source: string, fileName?: string): Promise<Blob> {
+    return new Blob([service.exportAml(source, fileName)], { type: 'application/xml' });
+}
+
 export async function exportText(source: string): Promise<Blob> {
     return new Blob([service.exportText(source)], { type: 'text/plain' });
 }

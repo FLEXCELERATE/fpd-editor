@@ -1,0 +1,435 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { FpdService } from '../../fpdService';
+import { FpdParser } from '../../parser/parser';
+import { computeLayout } from '../../services/layout';
+import { detectFormat } from '../../import/xmlImporter';
+import { parseXml, findChildren, type XmlElement } from '../../xml/miniXml';
+import { buildAml, exportAml } from '../amlExporter';
+import { importAml } from '../amlImporter';
+
+const svc = new FpdService();
+const NOW = new Date('2026-01-02T03:04:05Z');
+
+function fixture(name: string): string {
+    return readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf-8');
+}
+
+function example(name: string): string {
+    return readFileSync(
+        fileURLToPath(new URL(`../../../../../docs/examples/${name}`, import.meta.url)),
+        'utf-8',
+    );
+}
+
+function toAml(source: string): string {
+    const model = new FpdParser(source).parse();
+    expect(model.errors).toEqual([]);
+    return exportAml(model, computeLayout(model), { now: NOW });
+}
+
+/** All descendants with the given tag. */
+function all(root: XmlElement, tag: string): XmlElement[] {
+    const found: XmlElement[] = [];
+    const walk = (e: XmlElement): void => {
+        if (e.tag === tag) found.push(e);
+        e.children.forEach(walk);
+    };
+    walk(root);
+    return found;
+}
+
+const SIMPLE = [
+    '@startfpd',
+    'title "Bohren"',
+    'system "Bohren" {',
+    '  product P1 "Werkstück ohne Bohrung"',
+    '  product P2 "Werkstück mit Loch"',
+    '  energy E1 "Strom"',
+    '  process_operator PO1 "Bohren"',
+    '  technical_resource TR1 "Bohrmaschine"',
+    '  P1 --> PO1',
+    '  E1 --> PO1',
+    '  PO1 --> P2',
+    '  PO1 <..> TR1',
+    '}',
+    '@endfpd',
+].join('\n');
+
+describe('AutomationML export', () => {
+    it('writes one FPD_Process with system limit, elements, ports and links', () => {
+        const root = parseXml(toAml(SIMPLE));
+        expect(root.tag).toBe('CAEXFile');
+        expect(root.attrs['SchemaVersion']).toBe('3.0');
+
+        const hierarchies = findChildren(root, 'InstanceHierarchy');
+        expect(hierarchies).toHaveLength(1);
+        expect(hierarchies[0].attrs['Name']).toBe('Bohren');
+
+        const processes = findChildren(hierarchies[0], 'InternalElement');
+        expect(processes).toHaveLength(1);
+        expect(processes[0].attrs['RefBaseSystemUnitPath']).toBe(
+            'VDI_FPD_SystemUnitClassLib/FPD_Process',
+        );
+
+        const classes = findChildren(processes[0], 'InternalElement').map(
+            (ie) => ie.attrs['RefBaseSystemUnitPath'].split('/')[1],
+        );
+        expect(classes).toEqual([
+            'FPD_SystemLimit',
+            'FPD_Product',
+            'FPD_Product',
+            'FPD_Energy',
+            'FPD_ProcessOperator',
+            'FPD_TechnicalResource',
+        ]);
+
+        // Links belong to the process and join an outgoing with an incoming port.
+        const links = findChildren(processes[0], 'InternalLink');
+        expect(links.map((l) => l.attrs['Name'])).toEqual([
+            'WerkstückohneBohrung_to_Bohren',
+            'Strom_to_Bohren',
+            'Bohren_to_WerkstückmitLoch',
+            'Bohren_uses_Bohrmaschine',
+        ]);
+        const portClass = new Map(
+            all(processes[0], 'ExternalInterface').map((p) => [
+                p.attrs['ID'],
+                p.attrs['RefBaseClassPath'],
+            ]),
+        );
+        expect(portClass.get(links[0].attrs['RefPartnerSideA'])).toBe(
+            'VDI_FPD_InterfaceClassLib/FPD_FlowOut',
+        );
+        expect(portClass.get(links[0].attrs['RefPartnerSideB'])).toBe(
+            'VDI_FPD_InterfaceClassLib/FPD_FlowIn',
+        );
+        expect(portClass.get(links[3].attrs['RefPartnerSideA'])).toBe(
+            'VDI_FPD_InterfaceClassLib/FPD_Usage',
+        );
+
+        // One port per connection end, numbered per class.
+        const operator = findChildren(processes[0], 'InternalElement')[4];
+        expect(findChildren(operator, 'ExternalInterface').map((p) => p.attrs['Name'])).toEqual([
+            'FPD_FlowIn',
+            'FPD_FlowIn_2',
+            'FPD_FlowOut',
+            'FPD_Usage',
+        ]);
+    });
+
+    it('embeds the VDI_FPD libraries and references the three external ones', () => {
+        const root = parseXml(toAml(SIMPLE));
+        expect(findChildren(root, 'ExternalReference').map((r) => r.attrs['Alias'])).toEqual([
+            'AutomationMLBaseLibrariesAMLEd22_11_0',
+            'ObjectReferences',
+            'OMG_DD',
+        ]);
+        expect(findChildren(root, 'InterfaceClassLib')[0].attrs['Name']).toBe(
+            'VDI_FPD_InterfaceClassLib',
+        );
+        expect(findChildren(root, 'RoleClassLib')[0].attrs['Name']).toBe('VDI_FPD_RoleClassLib');
+        expect(findChildren(root, 'SystemUnitClassLib')[0].attrs['Name']).toBe(
+            'VDI_FPD_SystemUnitClassLib',
+        );
+        expect(findChildren(root, 'AttributeTypeLib')[0].attrs['Name']).toBe(
+            'VDI_FPD_AttributeTypeLib',
+        );
+    });
+
+    it('uses every class path it writes only if the embedded library defines it', () => {
+        const root = parseXml(toAml(example('manufacturing-line.fpd')));
+        const defined = new Set<string>();
+        for (const [lib, cls] of [
+            ['SystemUnitClassLib', 'SystemUnitClass'],
+            ['RoleClassLib', 'RoleClass'],
+            ['InterfaceClassLib', 'InterfaceClass'],
+        ]) {
+            for (const l of findChildren(root, lib)) {
+                for (const c of findChildren(l, cls)) {
+                    defined.add(`${l.attrs['Name']}/${c.attrs['Name']}`);
+                }
+            }
+        }
+        const hierarchy = root;
+        const used = [
+            ...all(hierarchy, 'InternalElement').map((e) => e.attrs['RefBaseSystemUnitPath']),
+            ...all(hierarchy, 'ExternalInterface').map((e) => e.attrs['RefBaseClassPath']),
+            ...all(hierarchy, 'RoleRequirements').map((e) => e.attrs['RefBaseRoleClassPath']),
+        ].filter((path) => !path.includes('@'));
+        expect(used.length).toBeGreaterThan(0);
+        for (const path of used) {
+            expect(defined, path).toContain(path);
+        }
+    });
+
+    it('gives every element a unique ID and is reproducible', () => {
+        const aml = toAml(example('manufacturing-line.fpd'));
+        expect(toAml(example('manufacturing-line.fpd'))).toBe(aml);
+        const hierarchy = parseXml(aml);
+        const ids = [
+            ...findChildren(hierarchy, 'InstanceHierarchy'),
+            ...all(hierarchy, 'InternalElement'),
+            ...all(hierarchy, 'ExternalInterface'),
+            ...all(hierarchy, 'InternalLink'),
+        ].map((e) => e.attrs['ID']);
+        expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it('writes geometry: bounds, port coordinates and waypoints', () => {
+        const original = new FpdParser(SIMPLE).parse();
+        const diagram = computeLayout(original);
+        const { model } = importAml(exportAml(original, diagram, { now: NOW }));
+        expect(model.layout).toBeDefined();
+
+        // AutomationML coordinates are not negative, so the drawing may be moved
+        // as a whole; sizes and relative positions are kept.
+        const anchor = diagram.elements[0];
+        const dx = model.layout!.elements[anchor.id].x - anchor.x;
+        const dy = model.layout!.elements[anchor.id].y - anchor.y;
+        for (const el of diagram.elements) {
+            expect(model.layout!.elements[el.id], el.id).toEqual({
+                x: el.x + dx,
+                y: el.y + dy,
+                width: el.width,
+                height: el.height,
+            });
+        }
+        const limit = diagram.systemLimits[0];
+        expect(model.layout!.systems['system_1']).toEqual({
+            x: limit.x + dx,
+            y: limit.y + dy,
+            width: limit.width,
+            height: limit.height,
+        });
+        const xs = Object.values(model.layout!.elements).map((b) => b.x);
+        expect(Math.min(...xs)).toBeGreaterThanOrEqual(0);
+
+        // Every connection carries its whole path, end to end.
+        const paths = Object.values(model.layout!.connections);
+        expect(paths).toHaveLength(4);
+        for (const path of paths) {
+            expect(path.length).toBeGreaterThanOrEqual(2);
+        }
+    });
+
+    it('expresses a cross-system flow as refObj on the target state', () => {
+        const source = [
+            '@startfpd',
+            'title "Zwei Systeme"',
+            'system "A" {',
+            '  product P1 "Roh"',
+            '  product P2 "Halbzeug"',
+            '  process_operator PO1 "Fertigen"',
+            '  P1 --> PO1',
+            '  PO1 --> P2',
+            '}',
+            'system "B" {',
+            '  product P3 "Halbzeug"',
+            '  product P4 "Fertigteil"',
+            '  process_operator PO2 "Montieren"',
+            '  P3 --> PO2',
+            '  PO2 --> P4',
+            '}',
+            'P2 --> P3',
+            '@endfpd',
+        ].join('\n');
+        const model = new FpdParser(source).parse();
+        const { xml, warnings } = buildAml(model, computeLayout(model), { now: NOW });
+        expect(warnings).toEqual([]);
+
+        // Each system is a process in a hierarchy of its own.
+        const hierarchy = parseXml(xml);
+        const hierarchies = findChildren(hierarchy, 'InstanceHierarchy');
+        expect(hierarchies.map((h) => h.attrs['Name'])).toEqual(['A', 'B']);
+        expect(
+            hierarchies.map((h) => findChildren(h, 'InternalElement').map((p) => p.attrs['Name'])),
+        ).toEqual([['A'], ['B']]);
+        const shortName = (e: XmlElement): string | undefined => {
+            const ident = findChildren(e, 'Attribute').find(
+                (a) => a.attrs['Name'] === 'Identification',
+            );
+            const short = ident?.children.find((a) => a.attrs['Name'] === 'shortName');
+            return short ? findChildren(short, 'Value')[0]?.text : undefined;
+        };
+        const byName = (name: string): XmlElement =>
+            all(hierarchy, 'InternalElement').find((e) => shortName(e) === name)!;
+        const refObj = findChildren(byName('P3'), 'Attribute').find(
+            (a) => a.attrs['Name'] === 'refObj',
+        )!;
+        expect(refObj.attrs['RefAttributeType']).toBe(
+            'ObjectReferences@AutomationML_ObjectReferences_AttributeTypeLib/refBaseObj',
+        );
+        expect(findChildren(refObj, 'Value')[0].text).toBe(byName('P2').attrs['ID']);
+        // No link joins the two processes.
+        for (const h of hierarchies) {
+            const own = all(h, 'ExternalInterface').map((p) => p.attrs['ID']);
+            const used = all(h, 'InternalLink').flatMap((l) => [
+                l.attrs['RefPartnerSideA'],
+                l.attrs['RefPartnerSideB'],
+            ]);
+            expect(used).toHaveLength(4);
+            expect(own).toEqual(expect.arrayContaining(used));
+        }
+
+        // ... and comes back as the same flow.
+        const back = importAml(xml).model;
+        expect(back.title).toBe('Zwei Systeme');
+        expect(back.flows.filter((f) => f.systemId === undefined)).toEqual([
+            expect.objectContaining({ sourceRef: 'P2', targetRef: 'P3', flowType: 'flow' }),
+        ]);
+    });
+});
+
+describe('AutomationML round trip', () => {
+    const shape = (source: string) => {
+        const { model } = svc.parse(source);
+        return {
+            title: model.title,
+            systems: model.systemLimits.map((s) => s.label),
+            states: model.states.map((s) => [s.id, s.stateType, s.label, s.systemId]),
+            operators: model.processOperators.map((s) => [s.id, s.label, s.systemId]),
+            resources: model.technicalResources.map((s) => [s.id, s.label, s.systemId]),
+            flows: model.flows
+                .map((f) => [f.sourceRef, f.flowType, f.targetRef, f.systemId])
+                .sort(),
+            usages: model.usages
+                .map((u) => [u.processOperatorRef, u.technicalResourceRef, u.systemId])
+                .sort(),
+        };
+    };
+
+    for (const name of ['dosing-module.fpd', 'manufacturing-line.fpd']) {
+        it(`keeps ${name} through fpd -> aml -> fpd`, () => {
+            const source = example(name);
+            const imported = svc.importFile(svc.exportAml(source), 'export.aml');
+            expect(imported.model.errors).toEqual([]);
+            expect(shape(imported.source)).toEqual(shape(source));
+        });
+
+        it(`keeps the drawing of ${name}: aml -> fpd -> aml is stable`, () => {
+            const first = svc.importFile(svc.exportAml(example(name)), 'a.aml');
+            const second = svc.importFile(svc.exportAml(first.source), 'b.aml');
+            expect(second.source).toBe(first.source);
+            expect(first.source).toContain('layout {');
+            // The text re-read gives the drawing the import produced.
+            const box = (d: typeof first.diagram) =>
+                d.elements.map((e) => [e.id, e.x, e.y, e.width, e.height]);
+            expect(box(svc.parse(first.source).diagram)).toEqual(box(first.diagram));
+        });
+    }
+});
+
+describe('AutomationML import', () => {
+    it.each([
+        ['Showcase-A-WaermetauscherMitRegelung.aml', 4],
+        ['Showcase-B-PharmaChargeUndReinigung.aml', undefined],
+        ['Showcase-C-CncRobotikMontage.aml', undefined],
+    ])('reads %s of the reference mapper', (name, processCount) => {
+        const { model, source, warnings } = importAml(fixture(name));
+        if (processCount !== undefined) {
+            expect(model.systemLimits).toHaveLength(processCount);
+        }
+        expect(model.states.length).toBeGreaterThan(5);
+        expect(model.processOperators.length).toBeGreaterThan(2);
+        expect(model.flows.length).toBeGreaterThan(5);
+        expect(warnings.some((w) => w.startsWith('Decomposition is not supported yet'))).toBe(true);
+        // These files carry no positions, so the layout stays automatic.
+        expect(model.layout).toBeUndefined();
+
+        // The generated text is valid FPD and describes the same model.
+        const reparsed = svc.parse(source);
+        expect(reparsed.model.errors).toEqual([]);
+        // (the text groups states by type, so compare regardless of order)
+        expect(reparsed.model.states.map((s) => s.id).sort()).toEqual(
+            model.states.map((s) => s.id).sort(),
+        );
+        expect(reparsed.model.flows).toHaveLength(model.flows.length);
+        expect(reparsed.model.usages).toHaveLength(model.usages.length);
+    });
+
+    it('reads the usage and the links of Showcase A', () => {
+        const { model, warnings } = importAml(fixture('Showcase-A-WaermetauscherMitRegelung.aml'));
+        expect(model.systemLimits.map((s) => s.label)).toEqual([
+            'Druckregelung',
+            'Heizmedium aufbereiten',
+            'Wärmeübertragen',
+            'Wärmetauschen',
+        ]);
+        const label = (id: string): string =>
+            [...model.states, ...model.processOperators, ...model.technicalResources].find(
+                (e) => e.id === id,
+            )!.label;
+        expect(
+            model.usages.map((u) => [label(u.processOperatorRef), label(u.technicalResourceRef)]),
+        ).toEqual([['Wärmeübertragen', 'Temperatursensor']]);
+        expect(warnings).toContain(
+            '2 link(s) to elements outside the process description were not imported',
+        );
+        expect(warnings.some((w) => w.startsWith('Characteristics are not supported yet'))).toBe(
+            true,
+        );
+    });
+
+    it('reads a decomposed model drawn in the AutomationML Editor, with its layout', () => {
+        const { model, source, warnings } = importAml(fixture('editor-decomposition.aml'));
+        expect(model.title).toBe('Demo_IH');
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['stp1_a', 'stp1', 'Demo']);
+        expect(model.flows.filter((f) => f.flowType === 'alternativeFlow')).toHaveLength(4);
+        expect(warnings.some((w) => w.startsWith('Decomposition is not supported yet'))).toBe(true);
+
+        // The editor placed everything, so the drawing is taken over ...
+        expect(model.layout).toBeDefined();
+        expect(model.layout!.elements['PO5']).toEqual({ x: 2045, y: 315, width: 150, height: 80 });
+        // ... each process in its own area, side by side.
+        const limits = model.systemLimits.map((s) => model.layout!.systems[s.id]);
+        expect(limits[0].x + limits[0].width).toBeLessThan(limits[1].x);
+        expect(limits[1].x + limits[1].width).toBeLessThan(limits[2].x);
+
+        const reparsed = svc.parse(source);
+        expect(reparsed.model.errors).toEqual([]);
+        expect(reparsed.model.layout).toEqual(model.layout);
+    });
+
+    it('accepts IDs in braces, aliased class paths and swapped link sides', () => {
+        const aml = toAml(SIMPLE)
+            .replace(/ ID="([0-9a-f-]{36})"/g, ' ID="{$1}"')
+            .replace(
+                /RefPartnerSideA="([^"]+)" RefPartnerSideB="([^"]+)"/g,
+                (_m, a, b) => `RefPartnerSideA="${String(b).toUpperCase()}" RefPartnerSideB="${a}"`,
+            )
+            .replace(/"VDI_FPD_(SystemUnitClassLib|InterfaceClassLib)\//g, '"FPD@VDI_FPD_$1/');
+        const { model } = importAml(aml);
+        expect(model.flows.map((f) => [f.sourceRef, f.targetRef])).toEqual([
+            ['P1', 'PO1'],
+            ['E1', 'PO1'],
+            ['PO1', 'P2'],
+        ]);
+        expect(model.usages.map((u) => [u.processOperatorRef, u.technicalResourceRef])).toEqual([
+            ['PO1', 'TR1'],
+        ]);
+    });
+
+    it('rejects documents without an FPD process', () => {
+        expect(() => importAml('<CAEXFile><InstanceHierarchy Name="x"/></CAEXFile>')).toThrow(
+            /No FPD process found/,
+        );
+        expect(() => importAml('<project/>')).toThrow(/root element is not CAEXFile/);
+    });
+
+    it('is recognised by extension and by content', () => {
+        expect(detectFormat('plant.aml', '')).toBe('aml');
+        expect(
+            detectFormat('plant.xml', '<?xml version="1.0"?>\n<CAEXFile SchemaVersion="3.0">'),
+        ).toBe('aml');
+        expect(detectFormat('plant.xml', '<fpb:project/>')).toBe('xml');
+        expect(detectFormat('upload', '﻿<CAEXFile>')).toBe('aml');
+    });
+
+    it('imports large documents quickly', () => {
+        const started = Date.now();
+        importAml(fixture('Showcase-C-CncRobotikMontage.aml'));
+        expect(Date.now() - started).toBeLessThan(2000);
+    });
+});

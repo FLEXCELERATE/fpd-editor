@@ -10,12 +10,13 @@ import { StateManager } from './stateManager';
 let stateManager: StateManager | null = null;
 let outputChannel: vscode.OutputChannel | null = null;
 
-type ExportFormat = 'svg' | 'pdf' | 'xml' | 'text';
+type ExportFormat = 'svg' | 'pdf' | 'xml' | 'aml' | 'text';
 
 const FORMAT_INFO: Record<ExportFormat, { extension: string; label: string }> = {
     svg: { extension: '.svg', label: 'SVG Image' },
     pdf: { extension: '.pdf', label: 'PDF Document' },
     xml: { extension: '.xml', label: 'VDI 3682 XML' },
+    aml: { extension: '.aml', label: 'AutomationML' },
     text: { extension: '.fpd', label: 'FPD Text' },
 };
 
@@ -65,6 +66,9 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
                 break;
             case 'xml':
                 data = service.exportXml(source);
+                break;
+            case 'aml':
+                data = service.exportAml(source, path.basename(saveUri.fsPath));
                 break;
             case 'text':
                 data = service.exportText(source);

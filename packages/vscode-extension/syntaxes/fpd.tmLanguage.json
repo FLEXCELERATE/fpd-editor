@@ -109,7 +109,7 @@
                 },
                 {
                     "name": "keyword.other.fpd",
-                    "match": "\\b(title|system)\\b",
+                    "match": "\\b(title|system|layout)\\b",
                     "comment": "Other keywords"
                 }
             ]

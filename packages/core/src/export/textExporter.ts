@@ -109,6 +109,77 @@ function exportElementsForSystem(
     return [...declarations, ...connections];
 }
 
+/** Coordinates with at most two decimals and no trailing zeros. */
+function num(value: number): string {
+    return String(Math.round(value * 100) / 100);
+}
+
+/**
+ * The `layout` block: pinned geometry, in the order the parser will meet the
+ * items again (identical connections and equally named systems are told apart
+ * by that order).
+ */
+function exportLayout(model: ProcessModel): string[] {
+    const layout = model.layout;
+    if (!layout) {
+        return [];
+    }
+    const entries: string[] = [];
+    const systemOrder: (string | undefined)[] = [
+        ...model.systemLimits.map((sl) => sl.id),
+        undefined,
+    ];
+
+    for (const sl of model.systemLimits) {
+        const b = layout.systems[sl.id];
+        if (b) {
+            entries.push(
+                `  system "${escapeLabel(sl.label)}" ${num(b.x)},${num(b.y)} ${num(b.width)},${num(b.height)}`,
+            );
+        }
+    }
+
+    const elements = [...model.states, ...model.processOperators, ...model.technicalResources];
+    for (const systemId of systemOrder) {
+        for (const el of elements) {
+            const b = layout.elements[el.id];
+            if (b && el.systemId === systemId) {
+                entries.push(`  ${el.id} ${num(b.x)},${num(b.y)} ${num(b.width)},${num(b.height)}`);
+            }
+        }
+    }
+
+    const path = (id: string): string | undefined => {
+        const points = layout.connections[id];
+        if (!points || points.length < 2) {
+            return undefined;
+        }
+        return points.map(([x, y]) => `${num(x)},${num(y)}`).join(' ');
+    };
+    for (const systemId of systemOrder) {
+        for (const flow of model.flows) {
+            const p = path(flow.id);
+            if (p !== undefined && flow.systemId === systemId) {
+                const operator = FLOW_TYPE_OPERATORS[flow.flowType || 'flow'] || '-->';
+                entries.push(`  ${flow.sourceRef} ${operator} ${flow.targetRef} ${p}`);
+            }
+        }
+        for (const usage of model.usages) {
+            const p = path(usage.id);
+            if (p !== undefined && usage.systemId === systemId) {
+                entries.push(
+                    `  ${usage.processOperatorRef} <..> ${usage.technicalResourceRef} ${p}`,
+                );
+            }
+        }
+    }
+
+    if (entries.length === 0) {
+        return [];
+    }
+    return ['layout {', ...entries, '}'];
+}
+
 export function exportText(model: ProcessModel): string {
     const lines: string[] = [];
     lines.push('@startfpd');
@@ -152,6 +223,12 @@ export function exportText(model: ProcessModel): string {
         // Flat export (no systems)
         const flatLines = exportElementsForSystem(model, undefined, '');
         lines.push(...flatLines);
+        lines.push('');
+    }
+
+    const layoutLines = exportLayout(model);
+    if (layoutLines.length > 0) {
+        lines.push(...layoutLines);
         lines.push('');
     }
 

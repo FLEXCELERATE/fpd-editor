@@ -96,6 +96,11 @@ export class Lexer {
                 continue;
             }
 
+            if (this.isDigit(ch) || (ch === '-' && this.isDigit(this.peek(1) ?? ''))) {
+                this.readNumber();
+                continue;
+            }
+
             // Skip unknown characters
             this.advance();
         }
@@ -260,6 +265,35 @@ export class Lexer {
                 column: startCol,
             });
         }
+    }
+
+    /** Coordinates of the `layout` block: an optional sign, digits, an optional fraction. */
+    private readNumber(): void {
+        const startCol = this.column;
+        const start = this.pos;
+        if (this.source[this.pos] === '-') {
+            this.pos++;
+        }
+        while (this.pos < this.source.length && this.isDigit(this.source[this.pos])) {
+            this.pos++;
+        }
+        if (this.source[this.pos] === '.' && this.isDigit(this.source[this.pos + 1] ?? '')) {
+            this.pos++;
+            while (this.pos < this.source.length && this.isDigit(this.source[this.pos])) {
+                this.pos++;
+            }
+        }
+        this.column += this.pos - start;
+        this.tokens.push({
+            type: TokenType.NUMBER,
+            value: this.source.substring(start, this.pos),
+            line: this.line,
+            column: startCol,
+        });
+    }
+
+    private isDigit(ch: string): boolean {
+        return ch >= '0' && ch <= '9';
     }
 
     private isAlpha(ch: string): boolean {

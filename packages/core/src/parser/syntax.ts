@@ -6,6 +6,7 @@ export enum TokenType {
     KEYWORD = 'KEYWORD',
     IDENTIFIER = 'IDENTIFIER',
     STRING = 'STRING',
+    NUMBER = 'NUMBER',
     FLOW = 'FLOW',
     ALTERNATIVE_FLOW = 'ALTERNATIVE_FLOW',
     PARALLEL_FLOW = 'PARALLEL_FLOW',
@@ -32,7 +33,7 @@ export const ELEMENT_KEYWORDS: ReadonlySet<string> = new Set([
 ]);
 
 /** Other keywords */
-const OTHER_KEYWORDS: ReadonlySet<string> = new Set(['title', 'system']);
+const OTHER_KEYWORDS: ReadonlySet<string> = new Set(['title', 'system', 'layout']);
 
 /** All keywords */
 export const KEYWORDS: ReadonlySet<string> = new Set([...ELEMENT_KEYWORDS, ...OTHER_KEYWORDS]);

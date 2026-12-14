@@ -28,6 +28,7 @@ export class FpdDiagnosticsProvider {
         >();
 
         let inFpdBlock = false;
+        let inLayoutBlock = false;
         let hasStartFpd = false;
         let systemDepth = 0;
         let currentSystemId: string | null = null;
@@ -87,6 +88,20 @@ export class FpdDiagnosticsProvider {
                         vscode.DiagnosticSeverity.Error,
                     ),
                 );
+                continue;
+            }
+
+            // Layout block: pinned geometry, one entry per line. Its entries look
+            // like declarations and connections followed by coordinates, so they
+            // are skipped here rather than run through the checks below.
+            if (inLayoutBlock) {
+                if (line === '}') {
+                    inLayoutBlock = false;
+                }
+                continue;
+            }
+            if (/^layout\s*\{$/.test(line)) {
+                inLayoutBlock = true;
                 continue;
             }
 

@@ -1,4 +1,4 @@
-/** Export endpoints: SVG, XML, PDF, text. */
+/** Export endpoints: SVG, XML, AutomationML, PDF, text. */
 
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { sourceSchema } from '../schemas.js';
@@ -38,6 +38,14 @@ export async function exportRouter(app: FastifyInstance) {
         withSourceValidation((source, reply) => {
             const xml = service.exportXml(source);
             return reply.type('application/xml').send(xml);
+        }),
+    );
+
+    app.post(
+        '/export/source/aml',
+        withSourceValidation((source, reply) => {
+            const aml = service.exportAml(source);
+            return reply.type('application/xml').send(aml);
         }),
     );
 

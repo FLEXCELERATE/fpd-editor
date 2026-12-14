@@ -56,11 +56,12 @@ Export your diagrams in multiple formats via Command Palette (`Ctrl+Shift+P`):
 - **FPD: Export SVG** — Scalable vector graphics
 - **FPD: Export PDF** — Printable PDF document
 - **FPD: Export VDI 3682 XML** — Structured VDI 3682 XML format
+- **FPD: Export AutomationML** — CAEX 3.0 with the VDI_FPD domain library, for the AutomationML Editor
 - **FPD: Export FPD Text** — Plain `.fpd` text file
 
 ### AI Skill
 
-Let AI agents such as Claude Code, GitHub Copilot or Codex write, edit, validate and export FPDs in your project. The skill (`SKILL.md`) teaches the agent the FPD syntax and the VDI 3682 rules; the bundled `fpd` CLI checks the `.fpd` text and renders SVG, PDF or VDI 3682 XML.
+Let AI agents such as Claude Code, GitHub Copilot or Codex write, edit, validate and export FPDs in your project. The skill (`SKILL.md`) teaches the agent the FPD syntax and the VDI 3682 rules; the bundled `fpd` CLI checks the `.fpd` text and renders SVG, PDF, VDI 3682 XML or AutomationML.
 
 1. Run **FPD: Install AI Skill** from the Command Palette.
 2. Pick **Claude Code**, **Other AI agents**, or both.
@@ -134,7 +135,7 @@ The diagram preview will open in a side panel and update automatically as you ty
 
 ### 3. Export Your Diagram
 
-Press `Ctrl+Shift+P` and run one of the export commands (SVG, PDF, XML, or Text).
+Press `Ctrl+Shift+P` and run one of the export commands (SVG, PDF, XML, AutomationML, or Text).
 
 ## FPD Language Syntax
 
@@ -218,6 +219,7 @@ Access these commands via Command Palette (`Ctrl+Shift+P` or `Cmd+Shift+P`):
 | `FPD: Export SVG`          | Export diagram as SVG image        |
 | `FPD: Export PDF`          | Export diagram as PDF document     |
 | `FPD: Export VDI 3682 XML` | Export diagram as VDI 3682 XML     |
+| `FPD: Export AutomationML` | Export diagram as AutomationML     |
 | `FPD: Export FPD Text`     | Export diagram as FPD text file    |
 | `FPD: Install AI Skill`    | Copy the AI skill into the project |
 

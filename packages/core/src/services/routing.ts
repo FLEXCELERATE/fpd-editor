@@ -166,10 +166,16 @@ export function computeRouting(
 
     // Step 1: determine sides
     const metas: RoutingMeta[] = [];
+    // Paths fixed by the document are drawn as given and take no part in routing.
+    const pinned = new Map<LayoutConnection, Point[]>();
     for (const conn of connections) {
         const source = lookup[conn.sourceId];
         const target = lookup[conn.targetId];
         if (!source || !target) continue;
+        if (conn.waypoints && conn.waypoints.length >= 2) {
+            pinned.set(conn, conn.waypoints);
+            continue;
+        }
         const sSide = conn.sourceSide || determineSide(source, target);
         const tSide = conn.targetSide || determineSide(target, source);
         const isDirect = (conn.flowType || 'flow') === 'alternativeFlow';
@@ -371,11 +377,25 @@ export function computeRouting(
         }
     }
 
-    const routed: RoutedConnection[] = [];
+    const routedByConn = new Map<LayoutConnection, RoutedConnection>();
     for (let i = 0; i < metas.length; i++) {
         const points = pointsByIndex[i];
         if (!points) continue;
-        routed.push({ conn: metas[i].conn, points, isDirect: metas[i].isDirect });
+        routedByConn.set(metas[i].conn, {
+            conn: metas[i].conn,
+            points,
+            isDirect: metas[i].isDirect,
+        });
+    }
+    for (const [conn, points] of pinned) {
+        routedByConn.set(conn, { conn, points, isDirect: false });
+    }
+
+    // Keep the order of `connections`, pinned or not.
+    const routed: RoutedConnection[] = [];
+    for (const conn of connections) {
+        const r = routedByConn.get(conn);
+        if (r) routed.push(r);
     }
 
     return routed;

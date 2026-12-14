@@ -124,6 +124,24 @@ describe('fpd render', () => {
 });
 
 describe('fpd import', () => {
+    it('round-trips AutomationML back to FPD text, drawing included', async () => {
+        const file = await fixture('reactor.fpd', VALID);
+        const aml = path.join(dir, 'exported.aml');
+        expect(await run(['render', file, '--format', 'aml', '-o', aml], io)).toBe(0);
+        const written = await readFile(aml, 'utf8');
+        expect(written).toContain('<CAEXFile SchemaVersion="3.0" FileName="exported.aml"');
+        expect(written).toContain('VDI_FPD_SystemUnitClassLib/FPD_ProcessOperator');
+
+        out = [];
+        expect(await run(['import', aml], io)).toBe(0);
+        const fpdFile = path.join(dir, 'exported.fpd');
+        expect(await readFile(fpdFile, 'utf8')).toContain('layout {');
+
+        out = [];
+        expect(await run(['check', fpdFile], io)).toBe(0);
+        expect(out[0]).toContain('3 states, 1 operators, 1 resources, 3 flows, 1 usages');
+    });
+
     it('round-trips XML back to FPD text', async () => {
         const file = await fixture('reactor.fpd', VALID);
         const xml = path.join(dir, 'exported.xml');

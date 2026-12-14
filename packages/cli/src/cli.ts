@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
     FpdService,
+    buildAml,
     exportPdf,
     exportXml,
     renderSvg,
@@ -21,7 +22,7 @@ const EXIT_OK = 0;
 const EXIT_FPD_ERRORS = 1;
 const EXIT_USAGE = 2;
 
-const RENDER_FORMATS = ['svg', 'pdf', 'xml'] as const;
+const RENDER_FORMATS = ['svg', 'pdf', 'xml', 'aml'] as const;
 type RenderFormat = (typeof RENDER_FORMATS)[number];
 
 const PAGE_SIZES: readonly PageSizeOption[] = ['A4', 'Letter'];
@@ -31,9 +32,9 @@ export const USAGE = `fpd — VDI 3682 Formalized Process Descriptions
 
 Usage:
   fpd check  <file.fpd>
-  fpd render <file.fpd> [--format svg,pdf,xml] [-o <file> | --out-dir <dir>]
+  fpd render <file.fpd> [--format svg,pdf,xml,aml] [-o <file> | --out-dir <dir>]
                         [--page-size A4|Letter] [--orientation portrait|landscape]
-  fpd import <file.xml> [-o <file.fpd>] [--force]
+  fpd import <file.xml|file.aml> [-o <file.fpd>] [--force]
 
 Exit codes: 0 ok, 1 FPD errors, 2 usage or file error.`;
 
@@ -184,6 +185,10 @@ async function render(file: string, values: CliValues, io: Io): Promise<number> 
             await writeFile(target, renderSvg(diagram), 'utf8');
         } else if (format === 'xml') {
             await writeFile(target, exportXml(model), 'utf8');
+        } else if (format === 'aml') {
+            const aml = buildAml(model, diagram, { fileName: path.basename(target) });
+            for (const w of aml.warnings) io.err(`WARN  ${w}`);
+            await writeFile(target, aml.xml, 'utf8');
         } else {
             const pdf = await exportPdf(diagram, { title: model.title, pageSize, orientation });
             await writeFile(target, pdf);

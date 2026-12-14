@@ -284,3 +284,86 @@ describe('FpdParser', () => {
         expect(model.errors.length).toBeGreaterThan(0);
     });
 });
+
+describe('layout block', () => {
+    const parse = (lines: string[]) =>
+        new FpdParser(['@startfpd', ...lines, '@endfpd'].join('\n')).parse();
+
+    const BODY = [
+        'system "Reactor" {',
+        '  product P1 "In"',
+        '  product P2 "Out"',
+        '  process_operator PO1 "React"',
+        '  technical_resource TR1 "Tank"',
+        '  P1 --> PO1',
+        '  PO1 --> P2',
+        '  PO1 <..> TR1',
+        '}',
+    ];
+
+    it('pins elements, systems and connection paths', () => {
+        const model = parse([
+            ...BODY,
+            'layout {',
+            '  system "Reactor" 100,100 600,400',
+            '  P1 75.5,-20 50,50',
+            '  P1 --> PO1 100,30 100,90 260,90',
+            '  PO1 <..> TR1 400 200 520 200',
+            '}',
+        ]);
+        expect(model.errors).toEqual([]);
+        expect(model.layout).toEqual({
+            systems: { system_1: { x: 100, y: 100, width: 600, height: 400 } },
+            elements: { P1: { x: 75.5, y: -20, width: 50, height: 50 } },
+            connections: {
+                flow_1: [
+                    [100, 30],
+                    [100, 90],
+                    [260, 90],
+                ],
+                usage_1: [
+                    [400, 200],
+                    [520, 200],
+                ],
+            },
+        });
+    });
+
+    it('leaves the model without layout when there is no block', () => {
+        expect(parse(BODY).layout).toBeUndefined();
+    });
+
+    it('may stand before the elements it refers to', () => {
+        const model = parse(['layout {', '  P1 10,10 50,50', '}', ...BODY]);
+        expect(model.errors).toEqual([]);
+        expect(model.layout?.elements['P1']).toEqual({ x: 10, y: 10, width: 50, height: 50 });
+    });
+
+    it('reports entries that refer to nothing or are incomplete', () => {
+        const model = parse([
+            ...BODY,
+            'layout {',
+            '  P9 10,10 50,50',
+            '  P1 10,10 50',
+            '  P2 10,10 0,50',
+            '  P2 --> PO1 1,2 3,4',
+            '  P1 --> PO1 1,2 3',
+            '  system "Nowhere" 0,0 10,10',
+            '}',
+        ]);
+        expect(model.errors).toEqual([
+            "Line 12: Element 'P9' is not defined",
+            "Line 13: Element 'P1' needs x,y and a positive width,height",
+            "Line 14: Element 'P2' needs x,y and a positive width,height",
+            "Line 15: Connection 'P2 --> PO1' is not defined",
+            "Line 16: Connection 'P1 --> PO1' needs at least two x,y points",
+            'Line 17: System "Nowhere" is not defined',
+        ]);
+    });
+
+    it('does not disturb identifiers that contain digits', () => {
+        const model = parse(['product P1 "a"', 'process_operator PO12 "b"', 'P1 --> PO12']);
+        expect(model.errors).toEqual([]);
+        expect(model.flows).toHaveLength(1);
+    });
+});

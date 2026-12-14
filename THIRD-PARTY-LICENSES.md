@@ -114,6 +114,18 @@ attribution when redistributing.
 - **Reference:** H. Nabizada, T. Jeleniewski, A. Köcher, A. Fay, "Vorschlag für eine
   XML-Repräsentation der Formalisierten Prozessbeschreibung nach VDI/VDE 3682", 17. Fachtagung EKA, 2022.
 
+### VDI_FPD Domain Library for AutomationML
+
+- **Repository:** https://github.com/hsu-aut/aml-graphical-description-languages
+- **License:** MIT
+- **Copyright:** Copyright (c) 2026 Helmut-Schmidt-University - Institute of Automation
+- **Note:** The class libraries of `VDI_FPD_DomainLibrary_v0.7.aml` are embedded unchanged in
+  `packages/core/src/aml/amlLibraries.ts` and written into every AutomationML export. The files
+  `Showcase-*.aml` under `packages/core/src/aml/__tests__/fixtures/` are test data from
+  https://github.com/hsu-aut/AMLFPB.js (MIT, same copyright holder).
+- **Reference:** H. Nabizada, R. Drath, F. Gehlhoff, A. Fay, "An AutomationML Domain Library for
+  the Formalized Process Description", arXiv:2606.03691.
+
 ## Dev Dependencies
 
 ### pytest
