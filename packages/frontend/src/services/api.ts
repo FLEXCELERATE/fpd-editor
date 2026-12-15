@@ -34,8 +34,10 @@ export async function renderSvg(source: string): Promise<string> {
     return service.renderSvg(source);
 }
 
-export async function exportXml(source: string): Promise<Blob> {
-    return new Blob([service.exportXml(source)], { type: 'application/xml' });
+/** The VDI 3682 XML document, and warnings about what it does not hold. */
+export async function exportXml(source: string): Promise<{ blob: Blob; warnings: string[] }> {
+    const { xml, warnings } = service.buildXml(source);
+    return { blob: new Blob([xml], { type: 'application/xml' }), warnings };
 }
 
 /** The AutomationML document, and warnings about what it could not take. */

@@ -142,7 +142,7 @@ The source lives in `packages/cli` and `packages/vscode-extension/skill/fpd/SKIL
 | Panel       | Function                                                                                  |
 | ----------- | ----------------------------------------------------------------------------------------- |
 | **Left**    | Monaco text editor — write FPD code here                                                  |
-| **Right**   | Live SVG diagram preview                                                                  |
+| **Right**   | Live SVG diagram preview; double-click a marked process operator to open its sub-process  |
 | **Toolbar** | Export (XML, AutomationML, PDF, SVG, PNG, Text) and import FPD, XML or AutomationML files |
 
 The diagram updates automatically as you type.
@@ -201,6 +201,40 @@ Usage: `product P1 "Label" @boundary-left`
 | `==>`    | Parallel Flow    | State <-> ProcessOperator             |
 | `<..>`   | Usage            | ProcessOperator <-> TechnicalResource |
 
+### Sub-Processes (Decomposition)
+
+A process operator can be detailed by a sub-process: a block written directly after it.
+
+```fpd
+system "Module" {
+  product P1 "Medium"
+  product P7 "Stored Medium"
+
+  process_operator O1 "Storing" {
+    product Z1 "Filled Tank"
+    process_operator O1a "Filling"
+    process_operator O1b "Holding"
+    technical_resource T1 "Tank"
+
+    P1 --> O1a
+    O1a --> Z1
+    Z1 --> O1b
+    O1b --> P7
+    O1a <..> T1
+  }
+
+  P1 --> O1
+  O1 --> P7
+}
+```
+
+- What is declared in the block (`Z1`, `O1a`, `O1b`, `T1`) exists on that level only.
+- The states the operator consumes and produces (`P1`, `P7`) are used inside under their own ids. They are the same objects on both levels and are not declared again.
+- Inside, a state the operator consumes can only go into a process operator, and a state it produces can only be the result of one. The sub-process has to use everything its operator consumes and produce everything it produces; other states of the outer level cannot be used.
+- Blocks can be nested: an operator inside a block can have a block of its own.
+
+Each level is a diagram of its own. An operator with a sub-process carries a small `+` mark; a double-click opens its level, the path above the diagram (or `Esc`) leads back. This works the same in the VS Code preview.
+
 ### Layout Block
 
 The diagram is laid out automatically. A `layout` block pins positions where the drawing has to stay as it is, for example after importing an AutomationML file that was drawn in another tool. Everything the block does not mention is still placed and routed automatically.
@@ -214,6 +248,20 @@ layout {
 ```
 
 Systems of the same name and connections written alike are taken in their order in the document. Where an earlier one has no entry, `#n` says which one is meant: `system "Cell" #2 900,50 300,300` pins the second system called "Cell". Outside the block, `layout` stays an ordinary word and may be used as an element id.
+
+A sub-process is a drawing of its own and has a section of its own, named after its operator. The first entry is the frame of the sub-process; the states of the outer level have a place of their own in it:
+
+```fpd
+layout {
+  O1 150,200 150,80                     // the operator on its own level
+  O1 {
+    O1 100,100 500,600                  // the frame of the sub-process
+    P1 275,75 50,50                     // P1 as it stands in the sub-process
+    O1a 225,200 150,80
+    P1 --> O1a 300,125 300,200
+  }
+}
+```
 
 Remove the block to return to the automatic layout.
 
@@ -245,7 +293,7 @@ PO1 <..> TR1
 
 ### Industry Example: FLEXCELERATE DosingModule_v01
 
-The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd).
+The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd); [docs/examples/dosing-module-decomposed.fpd](docs/examples/dosing-module-decomposed.fpd) is the same module with the operator "Storing" detailed by a sub-process.
 
 ```fpd
 @startfpd
@@ -300,11 +348,11 @@ This example demonstrates a typical modular process module as used in pharmaceut
 
 ## Export Formats
 
-- **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682)
-- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in three attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation), `FPDEditor_Flow` (direction, kind and drawn line of a flow between systems) and `FPDEditor_NoSystem` (marks the process that holds the elements standing outside every system). A model exported and imported again is unchanged, drawing included. A state can refer to one state of another system only, so a flow between two systems whose states both already refer elsewhere is left out; the export says so (CLI output, a notice in the web app and in VS Code, the `X-FPD-Warnings` response header of the backend). Import is supported as well; decomposition and characteristics are not imported yet, and the import says what it left out
-- **PDF** — Document export with diagram rendering
-- **SVG** — Scalable vector graphic of the diagram
-- **PNG** — Raster image of the diagram
+- **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682). Holds the top level only; the export says so when the model has sub-processes
+- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in three attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation), `FPDEditor_Flow` (direction, kind and drawn line of a flow between systems) and `FPDEditor_NoSystem` (marks the process that holds the elements standing outside every system). A sub-process is written as a process of its own in the same hierarchy: its `refObj` names the process operator it details, the operator's `refProcess` names it, and the states of the outer level it uses stand in it as copies whose `refObj` names the state they show. On import such a process becomes the block of its operator again and the copies become the states themselves, whether the file was written here, by the FPD plugin or by the reference mapper. A model exported and imported again is unchanged, drawing included. A state can refer to one state of another system only, so a flow between two systems whose states both already refer elsewhere is left out; the export says so (CLI output, a notice in the web app and in VS Code, the `X-FPD-Warnings` response header of the backend). Import is supported as well; characteristics are not imported yet, and the import says what it left out
+- **PDF** — Document export with diagram rendering. From the CLI and VS Code: one page per level, the process first and then each sub-process. From the web app: the level that is shown
+- **SVG** — Scalable vector graphic of the diagram: the level that is shown in the web app, the top level from the CLI and VS Code (`fpd render --level <operator>` draws one sub-process)
+- **PNG** — Raster image of the level that is shown
 - **FPD Text** — Re-export the text representation
 
 ## Contributing

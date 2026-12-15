@@ -47,6 +47,7 @@ Side-by-side diagram preview that updates as you type:
 - Support for flow, energy, information, and technical connections
 - **Hover tooltips** showing element type and ID
 - **Double-click to navigate** to the corresponding source line
+- **Sub-processes**: a process operator with a sub-process carries a small plus mark; double-click opens it, the path bar above the diagram leads back
 - Theme-aware styling
 
 ### Export Commands
@@ -54,8 +55,8 @@ Side-by-side diagram preview that updates as you type:
 Export your diagrams in multiple formats via Command Palette (`Ctrl+Shift+P`):
 
 - **FPD: Export SVG** — Scalable vector graphics
-- **FPD: Export PDF** — Printable PDF document
-- **FPD: Export VDI 3682 XML** — Structured VDI 3682 XML format
+- **FPD: Export PDF** — Printable PDF document, one page per level (the process, then each sub-process)
+- **FPD: Export VDI 3682 XML** — Structured VDI 3682 XML format (top level only, without sub-processes)
 - **FPD: Export AutomationML** — CAEX 3.0 with the VDI_FPD domain library, for the AutomationML Editor
 - **FPD: Export FPD Text** — Plain `.fpd` text file
 
@@ -177,6 +178,35 @@ system "SystemName" {
 
 @endfpd
 ```
+
+### Sub-Processes (Decomposition)
+
+A block after a process operator details it by a sub-process. States of the level around it are used inside under their own ID and are not declared again. Blocks can be nested.
+
+```fpd
+@startfpd
+title "Tank Farm"
+
+product P1 "Raw material"
+product P2 "Stored material"
+process_operator O1 "Storing" {
+  product Z1 "Filled tank"
+  process_operator O1a "Filling"
+  process_operator O1b "Blanketing"
+
+  P1 --> O1a
+  O1a --> Z1
+  Z1 --> O1b
+  O1b --> P2
+}
+
+P1 --> O1
+O1 --> P2
+
+@endfpd
+```
+
+The preview shows one level at a time. AutomationML export and import carry sub-processes in both directions.
 
 ### Annotations
 

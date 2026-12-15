@@ -13,6 +13,8 @@ interface ToolbarProps {
     canRedo: boolean;
     getSvgElement?: () => SVGSVGElement | null;
     processTitle?: string;
+    /** The sub-process the diagram shows, if not the top level. */
+    levelName?: string;
 }
 
 export function Toolbar({
@@ -23,6 +25,7 @@ export function Toolbar({
     canRedo,
     getSvgElement,
     processTitle,
+    levelName,
 }: ToolbarProps) {
     const { loading, error } = useEditorContext();
 
@@ -49,7 +52,11 @@ export function Toolbar({
                     ↷ Redo
                 </button>
                 <ImportButton onImport={onImport} />
-                <ExportMenu getSvgElement={getSvgElement} processTitle={processTitle} />
+                <ExportMenu
+                    getSvgElement={getSvgElement}
+                    processTitle={processTitle}
+                    levelName={levelName}
+                />
             </div>
             <div className="toolbar__spacer" />
             {loading && (

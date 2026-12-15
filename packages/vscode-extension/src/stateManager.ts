@@ -1,15 +1,24 @@
 import * as vscode from 'vscode';
 import { FpdService, ParseResult, renderSvg } from '@fpd-editor/core';
+import type { DiagramLayout, LevelStep, ProcessModel } from '@fpd-editor/core';
 
 /**
  * Snapshot of the current diagram state.
  * Listeners receive this whenever state changes.
  */
 export interface StateSnapshot {
+    /** The drawing of the level that is shown. */
     svg: string;
     errors: string[];
     warnings: string[];
     version: number;
+    /** Title of the process, for the first step of the path. */
+    title: string;
+    /**
+     * The operators opened to reach the sub-process that is shown, outermost
+     * first. Empty on the top level.
+     */
+    levelPath: LevelStep[];
 }
 
 /**
@@ -20,6 +29,12 @@ export interface StateSnapshot {
  */
 export class StateManager {
     private svg = '';
+    private model: ProcessModel | null = null;
+    /** The drawing of the top level, as parsing returned it. */
+    private diagram: DiagramLayout | null = null;
+    /** The operator whose sub-process is shown; null for the top level. */
+    private levelId: string | null = null;
+    private levelPath: LevelStep[] = [];
     private errors: string[] = [];
     private warnings: string[] = [];
     private version = 0;
@@ -54,7 +69,39 @@ export class StateManager {
             errors: [...this.errors],
             warnings: [...this.warnings],
             version: this.version,
+            title: this.model?.title ?? '',
+            levelPath: [...this.levelPath],
         };
+    }
+
+    /**
+     * Show the sub-process of a process operator, or the top level with null.
+     * An operator without a sub-process leaves the view as it is.
+     */
+    setLevel(operatorId: string | null): void {
+        if (operatorId !== null && this.model && !this.fpdService.level(this.model, operatorId)) {
+            return;
+        }
+        this.levelId = operatorId;
+        this.renderLevel();
+        this.version++;
+        this.notify();
+    }
+
+    /**
+     * Draw the level that is open. A level the text no longer has falls back to
+     * the top level, but stays selected: it comes back when the text has it again.
+     */
+    private renderLevel(): void {
+        if (!this.model || !this.diagram) {
+            this.svg = '';
+            this.levelPath = [];
+            return;
+        }
+        const level =
+            this.levelId !== null ? this.fpdService.level(this.model, this.levelId) : undefined;
+        this.svg = renderSvg(level ? level.diagram : this.diagram);
+        this.levelPath = level ? level.path : [];
     }
 
     /** Get the FpdService instance for direct access (e.g. exports). */
@@ -68,6 +115,9 @@ export class StateManager {
      */
     async loadFromText(text: string): Promise<void> {
         if (!text.trim()) {
+            this.model = null;
+            this.diagram = null;
+            this.levelPath = [];
             this.svg = '';
             this.errors = [];
             this.warnings = [];
@@ -82,7 +132,9 @@ export class StateManager {
             // they actually reach the preview (previously the diagram rendered
             // silently and errors were never surfaced).
             const { model, diagram } = this.fpdService.parse(text);
-            this.svg = renderSvg(diagram);
+            this.model = model;
+            this.diagram = diagram;
+            this.renderLevel();
             this.errors = [...model.errors];
             this.warnings = [...model.warnings];
             this.version++;
@@ -93,6 +145,9 @@ export class StateManager {
         } catch (error) {
             // Defensive: an unexpected renderer crash still surfaces something.
             const msg = error instanceof Error ? error.message : String(error);
+            this.model = null;
+            this.diagram = null;
+            this.levelPath = [];
             this.svg = '';
             this.errors = [msg];
             this.warnings = [];

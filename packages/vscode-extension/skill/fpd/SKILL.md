@@ -14,6 +14,7 @@ CLI: `node "<skill-dir>/bin/fpd.mjs"`, where `<skill-dir>` is the folder of this
 fpd check  <file.fpd>                                   # validate, one-line summary
 fpd render <file.fpd> [--format svg,pdf,xml,aml] [-o <file> | --out-dir <dir>]
                       [--page-size A4|Letter] [--orientation portrait|landscape]
+                      [--level <operator>]             # draw one sub-process (svg, pdf)
 fpd import <file.xml|file.aml> [-o <file.fpd>] [--force] # VDI 3682 XML or AutomationML -> .fpd
 ```
 
@@ -55,7 +56,8 @@ system "Reactor" {
 - `system "Name" { … }` = system boundary; several systems allowed.
 - State placement (states only): `@boundary`, `@boundary-top|-bottom|-left|-right`, `@internal`.
 - `layout { … }` (after an AutomationML import) pins positions and connection paths, e.g. `P1 100,25 50,50`. Don't write one yourself; when you delete or rename an element or connection, delete or rename its line there too. Remove the whole block to get the automatic layout back.
-- An AutomationML file with decomposed operators imports each sub-process as a system of its own. Its boundary states are copies named `<ID>_<sub-process>` (e.g. `P7_O1`), tied to the original by a state→state flow outside the system blocks. Leave these ids and flows as they are; they are what links the two levels.
+- Decomposition: a block directly after a process operator is its sub-process, `process_operator O1 "Storing" { … }`. See below.
+- An older AutomationML import may hold a sub-process as a system of its own, with boundary states named `<ID>_<sub-process>` (e.g. `P7_O1`) tied to the original by a state→state flow outside the system blocks. Leave such a file as it is unless asked to convert it.
 - One connection per line, no chaining:
 
 | Operator | Meaning          | Between                              |
@@ -64,6 +66,37 @@ system "Reactor" {
 | `-.->`   | alternative flow | same (e.g. pass/fail outputs)        |
 | `==>`    | parallel flow    | same (parallel branches)             |
 | `<..>`   | usage            | `PO <..> TR` (operator first)        |
+
+## Sub-processes (decomposition)
+
+```fpd
+system "Module" {
+  product P1 "Medium"
+  product P7 "Stored Medium"
+
+  process_operator O1 "Storing" {
+    product Z1 "Filled Tank"
+    process_operator O1a "Filling"
+    process_operator O1b "Holding"
+
+    P1 --> O1a
+    O1a --> Z1
+    Z1 --> O1b
+    O1b --> P7
+  }
+
+  P1 --> O1
+  O1 --> P7
+}
+```
+
+- Declare inside the block only what is new on that level (intermediate states, the inner operators, their technical resources). Ids stay unique across the whole file.
+- The states the operator consumes and produces on its own level (`P1`, `P7`) are used inside under the same ids. Do **not** declare them again and do not invent copies like `P1_O1`.
+- Inside, a consumed state only goes **into** an operator, a produced state only comes **out of** one. Use every consumed state and produce every produced state; no other outer state may appear in the block.
+- Keep the operator's own flows on its level (`P1 --> O1`, `O1 --> P7`): they are its interface. When you add an input or output to the operator, use it inside too.
+- Blocks nest: an inner operator can have a block of its own. No `system` inside a block.
+- Each level is its own diagram. `render` draws the top level as SVG and all levels as PDF pages; `--level O1` draws the sub-process of `O1`. AutomationML holds all levels, VDI 3682 XML the top level only (the CLI says so).
+- In a `layout` block a sub-process has its own section `O1 { … }`; the rule above applies there as well (don't write it yourself, keep it in step when you rename or delete).
 
 ## VDI 3682 rules (the validator enforces them)
 

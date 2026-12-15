@@ -181,3 +181,60 @@ describe('usage', () => {
         expect(err[0]).toBe("fpd: unknown command 'draw'");
     });
 });
+
+describe('fpd render with sub-processes', () => {
+    const DECOMPOSED = `@startfpd
+title "Levels"
+system "Module" {
+  product P1 "Medium"
+  product P7 "Stored Medium"
+  process_operator O1 "Storing" {
+    product Z1 "Filled Tank"
+    process_operator O1a "Filling"
+    process_operator O1b "Holding"
+    P1 --> O1a
+    O1a --> Z1
+    Z1 --> O1b
+    O1b --> P7
+  }
+  P1 --> O1
+  O1 --> P7
+}
+@endfpd
+`;
+
+    it('draws the top level, or one sub-process with --level', async () => {
+        const file = await fixture('levels.fpd', DECOMPOSED);
+        expect(await run(['render', file], io)).toBe(0);
+        const top = await readFile(path.join(dir, 'levels.svg'), 'utf8');
+        expect(top).toContain('data-element-id="O1"');
+        expect(top).toContain('data-decomposed="true"');
+        expect(top).not.toContain('data-element-id="O1a"');
+
+        const target = path.join(dir, 'storing.svg');
+        expect(await run(['render', file, '--level', 'O1', '-o', target], io)).toBe(0);
+        const inner = await readFile(target, 'utf8');
+        expect(inner).toContain('data-element-id="O1a"');
+        expect(inner).toContain('data-element-id="P1"');
+        expect(inner).not.toContain('data-element-id="O1"');
+    });
+
+    it('rejects --level for an operator without a sub-process', async () => {
+        const file = await fixture('levels.fpd', DECOMPOSED);
+        expect(await run(['render', file, '--level', 'O1a'], io)).toBe(2);
+        expect(err.join('\n')).toContain("'O1a' is not a process operator with a sub-process");
+    });
+
+    it('writes all levels to AutomationML and says what XML leaves out', async () => {
+        const file = await fixture('levels.fpd', DECOMPOSED);
+        expect(await run(['render', file, '--format', 'aml,xml,pdf'], io)).toBe(0);
+        const aml = await readFile(path.join(dir, 'levels.aml'), 'utf8');
+        expect(aml.match(/SystemUnitClassLib\/FPD_Process"/g)).toHaveLength(2);
+        expect(err).toEqual([
+            "WARN  Sub-processes are not written to VDI 3682 XML: the file holds the top level only, without the detail of 'O1'",
+        ]);
+        expect((await readFile(path.join(dir, 'levels.pdf'))).subarray(0, 4).toString()).toBe(
+            '%PDF',
+        );
+    });
+});

@@ -7,11 +7,13 @@ vi.mock('vscode', () => ({}));
 const mockRenderSvg = vi.fn();
 const mockParse = vi.fn();
 const mockRenderSvgFromDiagram = vi.fn();
+const mockLevel = vi.fn();
 
 vi.mock('@fpd-editor/core', () => ({
     FpdService: class MockFpdService {
         renderSvg = mockRenderSvg;
         parse = mockParse;
+        level = mockLevel;
     },
     renderSvg: (diagram: unknown) => mockRenderSvgFromDiagram(diagram),
 }));
@@ -317,6 +319,58 @@ describe('StateManager', () => {
             unsub();
             // Second call should be harmless
             expect(() => unsub()).not.toThrow();
+        });
+    });
+
+    describe('setLevel', () => {
+        const path = [{ operatorId: 'O1', label: 'Storing' }];
+
+        it('shows the sub-process of an operator and the way to it', async () => {
+            mockParseResult('<svg>top</svg>');
+            await manager.loadFromText('some fpd');
+            mockLevel.mockReturnValue({ diagram: { marker: 'level' }, path });
+            mockRenderSvgFromDiagram.mockImplementation((diagram: { marker?: string }) =>
+                diagram.marker === 'level' ? '<svg>level</svg>' : '<svg>top</svg>',
+            );
+            const listener = vi.fn();
+            manager.onStateChanged(listener);
+
+            manager.setLevel('O1');
+
+            expect(manager.getSnapshot().svg).toBe('<svg>level</svg>');
+            expect(manager.getSnapshot().levelPath).toEqual(path);
+            expect(listener).toHaveBeenCalledTimes(1);
+
+            manager.setLevel(null);
+
+            expect(manager.getSnapshot().svg).toBe('<svg>top</svg>');
+            expect(manager.getSnapshot().levelPath).toEqual([]);
+        });
+
+        it('stays where it is for an operator without a sub-process', async () => {
+            mockParseResult('<svg>top</svg>');
+            await manager.loadFromText('some fpd');
+            mockLevel.mockReturnValue(undefined);
+            const listener = vi.fn();
+            manager.onStateChanged(listener);
+
+            manager.setLevel('O2');
+
+            expect(manager.getSnapshot().svg).toBe('<svg>top</svg>');
+            expect(listener).not.toHaveBeenCalled();
+        });
+
+        it('falls back to the top level when the text loses the sub-process', async () => {
+            mockParseResult('<svg>top</svg>');
+            await manager.loadFromText('some fpd');
+            mockLevel.mockReturnValue({ diagram: { marker: 'level' }, path });
+            manager.setLevel('O1');
+
+            mockLevel.mockReturnValue(undefined);
+            await manager.loadFromText('changed fpd');
+
+            expect(manager.getSnapshot().levelPath).toEqual([]);
+            expect(mockRenderSvgFromDiagram).toHaveBeenLastCalledWith({ marker: 'diagram' });
         });
     });
 });

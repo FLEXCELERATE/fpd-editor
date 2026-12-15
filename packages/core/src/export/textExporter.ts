@@ -1,7 +1,8 @@
 /** Text exporter that converts ProcessModel back to FPD text syntax. */
 
-import { StateType } from '../models/fpdModel';
+import { Bounds, ModelLayout, StateType, createModelLayout } from '../models/fpdModel';
 import { ProcessModel } from '../models/processModel';
+import { subProcessIds } from '../models/levels';
 
 const FLOW_TYPE_OPERATORS: Record<string, string> = {
     flow: '-->',
@@ -50,11 +51,21 @@ function exportDeclarations(
         }
     }
 
-    // Process operators
+    // Process operators, each with its sub-process as a block
+    const decomposed = subProcessIds(model);
     for (const po of model.processOperators) {
         if (po.systemId === systemId) {
             const label = po.label || po.id;
-            lines.push(`${indent}process_operator ${po.id} "${escapeLabel(label)}"`);
+            const line = `${indent}process_operator ${po.id} "${escapeLabel(label)}"`;
+            if (decomposed.has(po.id)) {
+                lines.push(
+                    `${line} {`,
+                    ...exportElementsForSystem(model, po.id, `${indent}  `),
+                    `${indent}}`,
+                );
+            } else {
+                lines.push(line);
+            }
         }
     }
 
@@ -153,42 +164,95 @@ function exportLayout(model: ProcessModel): string[] {
         }
     }
 
-    const elements = [...model.states, ...model.processOperators, ...model.technicalResources];
-    for (const systemId of systemOrder) {
-        for (const el of elements) {
-            const b = layout.elements[el.id];
-            if (b && el.systemId === systemId) {
-                entries.push(`  ${el.id} ${num(b.x)},${num(b.y)} ${num(b.width)},${num(b.height)}`);
-            }
-        }
-    }
-
-    const path = (id: string): string | undefined => {
-        const points = layout.connections[id];
+    // In the order the declarations are written: states by type, then process
+    // operators, then technical resources. Re-reading the text gives that order.
+    const elements = [
+        ...(['product', 'energy', 'information'] as StateType[]).flatMap((stateType) =>
+            model.states.filter((s) => s.stateType === stateType),
+        ),
+        ...model.states.filter((s) => !['product', 'energy', 'information'].includes(s.stateType)),
+        ...model.processOperators,
+        ...model.technicalResources,
+    ];
+    const box = (b: Bounds): string => `${num(b.x)},${num(b.y)} ${num(b.width)},${num(b.height)}`;
+    const path = (part: ModelLayout, id: string): string | undefined => {
+        const points = part.connections[id];
         if (!points || points.length < 2) {
             return undefined;
         }
         return points.map(([x, y]) => `${num(x)},${num(y)}`).join(' ');
     };
-    for (const systemId of systemOrder) {
+    /** Entries for the elements and connections that carry `systemId`. */
+    const entriesOf = (
+        part: ModelLayout,
+        systemId: string | undefined,
+        indent: string,
+    ): string[] => {
+        const out: string[] = [];
         for (const flow of model.flows) {
             if (flow.systemId !== systemId) continue;
             const operator = FLOW_TYPE_OPERATORS[flow.flowType || 'flow'] || '-->';
             const text = `${flow.sourceRef} ${operator} ${flow.targetRef}`;
             const c = count(text);
-            const p = path(flow.id);
+            const p = path(part, flow.id);
             if (p !== undefined) {
-                entries.push(`  ${text}${ordinal(c)} ${p}`);
+                out.push(`${indent}${text}${ordinal(c)} ${p}`);
             }
         }
         for (const usage of model.usages) {
             if (usage.systemId !== systemId) continue;
             const text = `${usage.processOperatorRef} <..> ${usage.technicalResourceRef}`;
             const c = count(text);
-            const p = path(usage.id);
+            const p = path(part, usage.id);
             if (p !== undefined) {
-                entries.push(`  ${text}${ordinal(c)} ${p}`);
+                out.push(`${indent}${text}${ordinal(c)} ${p}`);
             }
+        }
+        return out;
+    };
+
+    for (const systemId of systemOrder) {
+        for (const el of elements) {
+            const b = layout.elements[el.id];
+            if (b && el.systemId === systemId) {
+                entries.push(`  ${el.id} ${box(b)}`);
+            }
+        }
+    }
+    for (const systemId of systemOrder) {
+        entries.push(...entriesOf(layout, systemId, '  '));
+    }
+
+    // One section per sub-process, nested like the blocks they lay out: the
+    // frame, the boundary states, what is declared inside, the connections.
+    const subProcesses = subProcessIds(model);
+    const levelSection = (operatorId: string, indent: string): string[] => {
+        const part = layout.levels?.[operatorId] ?? createModelLayout();
+        const inner = `${indent}  `;
+        const body: string[] = [];
+        const frame = part.systems[operatorId];
+        if (frame) {
+            body.push(`${inner}${operatorId} ${box(frame)}`);
+        }
+        for (const el of elements) {
+            const b = part.elements[el.id];
+            if (b && el.systemId !== operatorId) body.push(`${inner}${el.id} ${box(b)}`);
+        }
+        for (const el of elements) {
+            const b = part.elements[el.id];
+            if (b && el.systemId === operatorId) body.push(`${inner}${el.id} ${box(b)}`);
+        }
+        body.push(...entriesOf(part, operatorId, inner));
+        for (const po of model.processOperators) {
+            if (po.systemId === operatorId && subProcesses.has(po.id)) {
+                body.push(...levelSection(po.id, inner));
+            }
+        }
+        return body.length > 0 ? [`${indent}${operatorId} {`, ...body, `${indent}}`] : [];
+    };
+    for (const po of model.processOperators) {
+        if (subProcesses.has(po.id) && !subProcesses.has(po.systemId ?? '')) {
+            entries.push(...levelSection(po.id, '  '));
         }
     }
 

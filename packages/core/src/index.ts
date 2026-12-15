@@ -26,7 +26,22 @@ export { TokenType } from './parser/syntax';
 export type { Token } from './parser/lexer';
 export { Lexer, LexerError } from './parser/lexer';
 export { FpdParser, ParseError } from './parser/parser';
-export { validateConnections, validateConnectivity } from './parser/validator';
+export {
+    validateConnections,
+    validateConnectivity,
+    validateDecomposition,
+    validateModel,
+} from './parser/validator';
+export {
+    boundaryStates,
+    interfaceOf,
+    isDecomposed,
+    levelOf,
+    levelPath,
+    subProcessIds,
+    topLevel,
+} from './models/levels';
+export type { LevelStep } from './models/levels';
 
 // Layout
 export type {
@@ -36,7 +51,12 @@ export type {
     SystemLimitRect,
     DiagramLayout,
 } from './services/layout';
-export { createLayoutConfig, computeLayout } from './services/layout';
+export {
+    createLayoutConfig,
+    computeLayout,
+    computeLevelLayout,
+    computeAllLayouts,
+} from './services/layout';
 
 // Design tokens
 export {
@@ -52,7 +72,8 @@ export {
 export { renderSvg } from './services/svgRenderer';
 
 // Export
-export { exportXml } from './export/xmlExporter';
+export { exportXml, buildXml } from './export/xmlExporter';
+export type { XmlExportResult } from './export/xmlExporter';
 export { exportText } from './export/textExporter';
 export { exportPdf } from './export/pdfExporter';
 export type { PageSizeOption, OrientationOption, PdfOptions } from './export/pdfExporter';

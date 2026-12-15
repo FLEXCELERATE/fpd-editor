@@ -66,7 +66,7 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
                 data = await service.exportPdf(source);
                 break;
             case 'xml':
-                data = service.exportXml(source);
+                ({ xml: data, warnings } = service.buildXml(source));
                 break;
             case 'aml':
                 ({ xml: data, warnings } = service.buildAml(source, path.basename(saveUri.fsPath)));

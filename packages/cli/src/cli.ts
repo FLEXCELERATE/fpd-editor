@@ -5,8 +5,10 @@ import { parseArgs } from 'node:util';
 import {
     FpdService,
     buildAml,
+    buildXml,
+    computeAllLayouts,
+    computeLevelLayout,
     exportPdf,
-    exportXml,
     renderSvg,
     type OrientationOption,
     type PageSizeOption,
@@ -34,7 +36,11 @@ Usage:
   fpd check  <file.fpd>
   fpd render <file.fpd> [--format svg,pdf,xml,aml] [-o <file> | --out-dir <dir>]
                         [--page-size A4|Letter] [--orientation portrait|landscape]
+                        [--level <process operator>]
   fpd import <file.xml|file.aml> [-o <file.fpd>] [--force]
+
+A PDF has one page per level: the process, then each sub-process. An SVG shows
+the top level. --level draws the sub-process of one process operator instead.
 
 Exit codes: 0 ok, 1 FPD errors, 2 usage or file error.`;
 
@@ -93,6 +99,7 @@ function parseCliArgs(argv: string[]) {
                 'out-dir': { type: 'string' },
                 'page-size': { type: 'string' },
                 orientation: { type: 'string' },
+                level: { type: 'string' },
                 force: { type: 'boolean' },
                 help: { type: 'boolean', short: 'h' },
             },
@@ -175,6 +182,15 @@ async function render(file: string, values: CliValues, io: Io): Promise<number> 
     const { model, diagram } = service.parse(await readFile(file, 'utf8'));
     if (report(model, io)) return EXIT_FPD_ERRORS;
 
+    // The drawing asked for: one sub-process, or the top level.
+    const levelDiagram =
+        values.level === undefined ? diagram : computeLevelLayout(model, values.level);
+    if (levelDiagram === undefined) {
+        throw new UsageError(
+            `--level: '${values.level}' is not a process operator with a sub-process`,
+        );
+    }
+
     const outDir = values['out-dir'] ?? path.dirname(file);
     if (values['out-dir'] !== undefined) await mkdir(outDir, { recursive: true });
 
@@ -182,15 +198,21 @@ async function render(file: string, values: CliValues, io: Io): Promise<number> 
     for (const format of formats) {
         const target = values.output ?? path.join(outDir, `${stem(file)}.${format}`);
         if (format === 'svg') {
-            await writeFile(target, renderSvg(diagram), 'utf8');
+            await writeFile(target, renderSvg(levelDiagram), 'utf8');
         } else if (format === 'xml') {
-            await writeFile(target, exportXml(model), 'utf8');
+            const xml = buildXml(model);
+            for (const w of xml.warnings) io.err(`WARN  ${w}`);
+            await writeFile(target, xml.xml, 'utf8');
         } else if (format === 'aml') {
             const aml = buildAml(model, diagram, { fileName: path.basename(target) });
             for (const w of aml.warnings) io.err(`WARN  ${w}`);
             await writeFile(target, aml.xml, 'utf8');
         } else {
-            const pdf = await exportPdf(diagram, { title: model.title, pageSize, orientation });
+            const pages =
+                values.level === undefined
+                    ? computeAllLayouts(model).map((level) => level.diagram)
+                    : [levelDiagram];
+            const pdf = await exportPdf(pages, { title: model.title, pageSize, orientation });
             await writeFile(target, pdf);
         }
         written.push(target);
