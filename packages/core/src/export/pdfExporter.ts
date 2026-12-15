@@ -469,7 +469,7 @@ export async function exportPdf(diagram: DiagramLayout, options?: PdfOptions): P
     const systemLimits = diagram.systemLimits || [];
 
     // Compute bounds and routing (same as SVG renderer)
-    const bounds = computeContentBounds(elements, systemLimits);
+    const bounds = computeContentBounds(elements, systemLimits, connections);
     const routed = computeRouting(elements, connections);
 
     // Compute scale to fit diagram on page with margins

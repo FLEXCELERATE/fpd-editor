@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 import FpdEditor, { FpdEditorRef } from './components/Editor/FpdEditor';
 import { DiagramRenderer, DiagramRendererRef } from './components/Diagram/DiagramRenderer';
@@ -184,12 +184,28 @@ export default function App() {
         onResetViewport: resetViewport,
     });
 
+    // What the last imported file held that the text could not take. Parsing the
+    // text cannot find these again, so they are kept beside it and shown for as
+    // long as the editor holds the text as it was imported.
+    const [importNotes, setImportNotes] = useState<{ source: string; warnings: string[] } | null>(
+        null,
+    );
+
     const handleImport = useCallback(
-        (_source: string, _model: ProcessModel) => {
+        (_source: string, _model: ProcessModel, importWarnings: string[]) => {
+            setImportNotes(
+                importWarnings.length > 0 ? { source: _source, warnings: importWarnings } : null,
+            );
             historyManager.pushState(_source);
         },
         [historyManager],
     );
+
+    const shownWarnings = useMemo(() => {
+        const fromImport = importNotes && importNotes.source === source ? importNotes.warnings : [];
+        const all = warnings ? [...fromImport, warnings] : fromImport;
+        return all.length > 0 ? all.join('\n') : null;
+    }, [importNotes, source, warnings]);
 
     const handleCursorPositionChange = useCallback(
         (lineNumber: number) => {
@@ -283,13 +299,13 @@ export default function App() {
                                 <pre className="error-panel__body">{error}</pre>
                             </div>
                         )}
-                        {warnings && !loading && (
+                        {shownWarnings && !loading && (
                             <div className="error-panel error-panel--warning">
                                 <div className="error-panel__header">
                                     <span className="error-panel__icon">⚠</span>
                                     Warnings
                                 </div>
-                                <pre className="error-panel__body">{warnings}</pre>
+                                <pre className="error-panel__body">{shownWarnings}</pre>
                             </div>
                         )}
                     </div>

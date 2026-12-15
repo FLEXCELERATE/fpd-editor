@@ -1,4 +1,4 @@
-/** Button that triggers file import for FPD text or XML files. */
+/** Button that triggers file import for FPD text, VDI 3682 XML or AutomationML files. */
 
 import { useCallback, useRef, useState } from 'react';
 import { importFile } from '../../services/api';
@@ -6,11 +6,12 @@ import type { ProcessModel } from '../../types/fpd';
 import { showToast } from '../Toast/Toast';
 
 interface ImportButtonProps {
-    onImport: (source: string, model: ProcessModel) => void;
+    /** `importWarnings`: what the file held that could not be taken over. */
+    onImport: (source: string, model: ProcessModel, importWarnings: string[]) => void;
     disabled?: boolean;
 }
 
-const ACCEPTED_TYPES = '.fpd,.fpb,.txt,.xml';
+const ACCEPTED_TYPES = '.fpd,.fpb,.txt,.xml,.aml';
 
 export function ImportButton({ onImport, disabled }: ImportButtonProps) {
     const inputRef = useRef<HTMLInputElement>(null);
@@ -29,7 +30,7 @@ export function ImportButton({ onImport, disabled }: ImportButtonProps) {
             try {
                 const content = await file.text();
                 const response = await importFile(content, file.name);
-                onImport(response.source, response.model);
+                onImport(response.source, response.model, response.importWarnings);
             } catch (err) {
                 const message = err instanceof Error ? err.message : 'Import failed';
                 showToast(message);

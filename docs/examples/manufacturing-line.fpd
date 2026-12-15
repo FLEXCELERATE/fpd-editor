@@ -22,12 +22,14 @@ system "Fabrication" {
   I1 --> PO1
   PO1 <..> TR1
 
+  PO1 --> P2
+
   // Parallel branches after cutting
-  PO1 ==> P2
-  P2 --> PO2
+  P2 ==> PO2
   PO2 --> P3A
   PO2 <..> TR2
-  PO1 ==> P3B
+  P2 ==> PO3
+  PO3 --> P3B
 
   // Merge into assembly
   P3A --> PO4

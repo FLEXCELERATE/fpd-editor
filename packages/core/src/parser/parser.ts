@@ -1,9 +1,12 @@
 /** Parser that converts a token stream into a ProcessModel. */
 
 import {
+    Bounds,
+    createModelLayout,
     Flow,
     FlowType,
     Identification,
+    LayoutPoint,
     ProcessOperator,
     State,
     StatePlacement,
@@ -14,7 +17,7 @@ import {
 import { STATE_TYPE_MAP as STATE_KEYWORD_MAP } from '../models/constants';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { Lexer, Token } from './lexer';
-import { ELEMENT_KEYWORDS, TokenType } from './syntax';
+import { ELEMENT_KEYWORDS, LAYOUT_WORD, TokenType } from './syntax';
 
 export class ParseError extends Error {
     line: number;
@@ -33,6 +36,23 @@ const FLOW_TOKEN_MAP: ReadonlyMap<TokenType, FlowType> = new Map([
     [TokenType.ALTERNATIVE_FLOW, 'alternativeFlow'],
     [TokenType.PARALLEL_FLOW, 'parallelFlow'],
 ]);
+
+/** Connection operators as written in the text, by token type. */
+const OPERATOR_TEXT: ReadonlyMap<TokenType, string> = new Map([
+    [TokenType.FLOW, '-->'],
+    [TokenType.ALTERNATIVE_FLOW, '-.->'],
+    [TokenType.PARALLEL_FLOW, '==>'],
+    [TokenType.USAGE, '<..>'],
+]);
+
+/**
+ * One entry of the `layout` block, resolved against the model after parsing.
+ * `ordinal` (`#2`) names one of several systems or connections written alike.
+ */
+type LayoutEntry =
+    | { kind: 'element'; id: string; numbers: number[]; line: number }
+    | { kind: 'system'; label: string; ordinal?: number; numbers: number[]; line: number }
+    | { kind: 'connection'; key: string; ordinal?: number; numbers: number[]; line: number };
 
 /** Maps annotation strings to StatePlacement values */
 const ANNOTATION_MAP: Record<string, StatePlacement> = {
@@ -54,6 +74,7 @@ export class FpdParser {
     private usageCounter = 0;
     private currentSystemId: string | null = null;
     private systemCounter = 0;
+    private layoutEntries: LayoutEntry[] = [];
 
     constructor(source: string) {
         this.source = source;
@@ -79,6 +100,8 @@ export class FpdParser {
         } else {
             this.model.errors.push('Missing @endfpd delimiter');
         }
+
+        this.resolveLayout();
 
         return this.model;
     }
@@ -108,7 +131,16 @@ export class FpdParser {
         }
 
         if (token.type === TokenType.IDENTIFIER) {
-            this.parseConnection();
+            // `layout` opens the layout block only in front of `{`; anywhere else
+            // it is an identifier like any other.
+            if (
+                token.value === LAYOUT_WORD &&
+                this.tokens[this.pos + 1]?.type === TokenType.LBRACE
+            ) {
+                this.parseLayoutBlock();
+            } else {
+                this.parseConnection();
+            }
             return;
         }
 
@@ -195,6 +227,240 @@ export class FpdParser {
         // Restore the enclosing system id (null at top level) so elements
         // following a nested block still belong to the outer system.
         this.currentSystemId = outerSystemId;
+    }
+
+    // -- Layout block --
+
+    /**
+     * `layout { ... }` pins geometry that would otherwise be computed:
+     *
+     *     P1 100,25 50,50                     element: x,y width,height
+     *     system "Fabrication" 350,50 650,700 system limit: x,y width,height
+     *     P1 --> PO1 675,75 675,360           connection: every point of its path
+     *     system "Cell" #2 900,50 300,300     the second system of that name
+     *
+     * Commas are optional. Systems of the same name and connections written
+     * alike are taken in their order in the document; `#n` names the n-th one
+     * where an earlier one has no entry. Entries are only collected here and resolved once the
+     * whole document is read, so the block may stand anywhere at the top level.
+     */
+    private parseLayoutBlock(): void {
+        const layoutToken = this.current();
+        if (this.currentSystemId !== null) {
+            this.model.errors.push(
+                `Line ${layoutToken.line}: layout cannot be used inside a system block`,
+            );
+        }
+        this.advance(); // consume 'layout'
+
+        if (!this.check(TokenType.LBRACE)) {
+            this.model.errors.push(`Line ${layoutToken.line}: Expected '{' after 'layout'`);
+            return;
+        }
+        this.advance();
+        this.skipTrivial();
+
+        while (
+            !this.check(TokenType.RBRACE) &&
+            !this.check(TokenType.EOF) &&
+            !this.check(TokenType.END_FPD)
+        ) {
+            this.parseLayoutEntry();
+            this.skipTrivial();
+        }
+
+        if (this.check(TokenType.RBRACE)) {
+            this.advance();
+        } else {
+            this.model.errors.push(`Line ${layoutToken.line}: Missing '}' for layout block`);
+        }
+    }
+
+    private parseLayoutEntry(): void {
+        const first = this.current();
+        const line = first.line;
+
+        if (first.type === TokenType.KEYWORD && first.value === 'system') {
+            this.advance();
+            if (!this.check(TokenType.STRING)) {
+                this.model.errors.push(`Line ${line}: Expected string after 'system'`);
+                this.skipLine();
+                return;
+            }
+            const label = this.advance().value;
+            const ordinal = this.readOrdinal();
+            this.layoutEntries.push({
+                kind: 'system',
+                label,
+                ordinal,
+                numbers: this.readNumbers(),
+                line,
+            });
+            return;
+        }
+
+        if (first.type !== TokenType.IDENTIFIER) {
+            this.model.errors.push(`Line ${line}: Expected an element, connection or system`);
+            this.skipLine();
+            return;
+        }
+        this.advance();
+
+        const operator = OPERATOR_TEXT.get(this.current().type);
+        if (operator !== undefined) {
+            this.advance();
+            if (!this.check(TokenType.IDENTIFIER)) {
+                this.model.errors.push(
+                    `Line ${line}: Expected identifier after connection operator`,
+                );
+                this.skipLine();
+                return;
+            }
+            const target = this.advance().value;
+            const ordinal = this.readOrdinal();
+            this.layoutEntries.push({
+                kind: 'connection',
+                key: `${first.value} ${operator} ${target}`,
+                ordinal,
+                numbers: this.readNumbers(),
+                line,
+            });
+            return;
+        }
+
+        this.layoutEntries.push({
+            kind: 'element',
+            id: first.value,
+            numbers: this.readNumbers(),
+            line,
+        });
+    }
+
+    private readOrdinal(): number | undefined {
+        return this.check(TokenType.ORDINAL) ? Number(this.advance().value) : undefined;
+    }
+
+    private readNumbers(): number[] {
+        const numbers: number[] = [];
+        while (this.check(TokenType.NUMBER)) {
+            numbers.push(Number(this.advance().value));
+        }
+        return numbers;
+    }
+
+    private skipLine(): void {
+        while (
+            !this.check(TokenType.NEWLINE) &&
+            !this.check(TokenType.RBRACE) &&
+            !this.check(TokenType.EOF)
+        ) {
+            this.advance();
+        }
+    }
+
+    /** Turn the collected `layout` entries into `model.layout`. */
+    private resolveLayout(): void {
+        if (this.layoutEntries.length === 0) {
+            return;
+        }
+        const layout = createModelLayout();
+
+        const toBounds = (entry: LayoutEntry, what: string): Bounds | undefined => {
+            const n = entry.numbers;
+            if (n.length !== 4 || n[2] <= 0 || n[3] <= 0) {
+                this.model.errors.push(
+                    `Line ${entry.line}: ${what} needs x,y and a positive width,height`,
+                );
+                return undefined;
+            }
+            return { x: n[0], y: n[1], width: n[2], height: n[3] };
+        };
+
+        // Connections are addressed as written; identical ones by their order, or
+        // by `#n` where the entry says which one it means.
+        const taken = new Set<string>();
+        const claim = (
+            ids: string[] | undefined,
+            ordinal: number | undefined,
+        ): string | undefined => {
+            const id = ordinal !== undefined ? ids?.[ordinal - 1] : ids?.find((i) => !taken.has(i));
+            if (id === undefined || taken.has(id)) {
+                return undefined;
+            }
+            taken.add(id);
+            return id;
+        };
+        const nth = (ordinal: number | undefined): string =>
+            ordinal !== undefined ? ` #${ordinal}` : '';
+        const connectionIds = new Map<string, string[]>();
+        const register = (key: string, id: string): void => {
+            const list = connectionIds.get(key);
+            if (list) list.push(id);
+            else connectionIds.set(key, [id]);
+        };
+        for (const flow of this.model.flows) {
+            const op =
+                flow.flowType === 'alternativeFlow'
+                    ? '-.->'
+                    : flow.flowType === 'parallelFlow'
+                      ? '==>'
+                      : '-->';
+            register(`${flow.sourceRef} ${op} ${flow.targetRef}`, flow.id);
+        }
+        for (const usage of this.model.usages) {
+            register(`${usage.processOperatorRef} <..> ${usage.technicalResourceRef}`, usage.id);
+        }
+        const systemIds = new Map<string, string[]>();
+        for (const sl of this.model.systemLimits) {
+            const list = systemIds.get(sl.label);
+            if (list) list.push(sl.id);
+            else systemIds.set(sl.label, [sl.id]);
+        }
+
+        for (const entry of this.layoutEntries) {
+            if (entry.kind === 'element') {
+                if (!this.elementIds.has(entry.id)) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: Element '${entry.id}' is not defined`,
+                    );
+                    continue;
+                }
+                const bounds = toBounds(entry, `Element '${entry.id}'`);
+                if (bounds) layout.elements[entry.id] = bounds;
+            } else if (entry.kind === 'system') {
+                const id = claim(systemIds.get(entry.label), entry.ordinal);
+                if (id === undefined) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: System "${entry.label}"${nth(entry.ordinal)} is not defined`,
+                    );
+                    continue;
+                }
+                const bounds = toBounds(entry, `System "${entry.label}"`);
+                if (bounds) layout.systems[id] = bounds;
+            } else {
+                const id = claim(connectionIds.get(entry.key), entry.ordinal);
+                if (id === undefined) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: Connection '${entry.key}'${nth(entry.ordinal)} is not defined`,
+                    );
+                    continue;
+                }
+                const n = entry.numbers;
+                if (n.length < 4 || n.length % 2 !== 0) {
+                    this.model.errors.push(
+                        `Line ${entry.line}: Connection '${entry.key}' needs at least two x,y points`,
+                    );
+                    continue;
+                }
+                const points: LayoutPoint[] = [];
+                for (let i = 0; i < n.length; i += 2) {
+                    points.push([n[i], n[i + 1]]);
+                }
+                layout.connections[id] = points;
+            }
+        }
+
+        this.model.layout = layout;
     }
 
     // -- Element declarations --

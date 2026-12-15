@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { FpdParser } from '../parser';
+import { exportText } from '../../export/textExporter';
 
 function parse(source: string) {
     return new FpdParser(source).parse();
@@ -282,5 +283,215 @@ describe('FpdParser', () => {
         expect(model.states).toHaveLength(1);
         // Should report an error about missing brace or @endfpd
         expect(model.errors.length).toBeGreaterThan(0);
+    });
+});
+
+describe('layout block', () => {
+    const parse = (lines: string[]) =>
+        new FpdParser(['@startfpd', ...lines, '@endfpd'].join('\n')).parse();
+
+    const BODY = [
+        'system "Reactor" {',
+        '  product P1 "In"',
+        '  product P2 "Out"',
+        '  process_operator PO1 "React"',
+        '  technical_resource TR1 "Tank"',
+        '  P1 --> PO1',
+        '  PO1 --> P2',
+        '  PO1 <..> TR1',
+        '}',
+    ];
+
+    it('pins elements, systems and connection paths', () => {
+        const model = parse([
+            ...BODY,
+            'layout {',
+            '  system "Reactor" 100,100 600,400',
+            '  P1 75.5,-20 50,50',
+            '  P1 --> PO1 100,30 100,90 260,90',
+            '  PO1 <..> TR1 400 200 520 200',
+            '}',
+        ]);
+        expect(model.errors).toEqual([]);
+        expect(model.layout).toEqual({
+            systems: { system_1: { x: 100, y: 100, width: 600, height: 400 } },
+            elements: { P1: { x: 75.5, y: -20, width: 50, height: 50 } },
+            connections: {
+                flow_1: [
+                    [100, 30],
+                    [100, 90],
+                    [260, 90],
+                ],
+                usage_1: [
+                    [400, 200],
+                    [520, 200],
+                ],
+            },
+        });
+    });
+
+    it('leaves the model without layout when there is no block', () => {
+        expect(parse(BODY).layout).toBeUndefined();
+    });
+
+    it('may stand before the elements it refers to', () => {
+        const model = parse(['layout {', '  P1 10,10 50,50', '}', ...BODY]);
+        expect(model.errors).toEqual([]);
+        expect(model.layout?.elements['P1']).toEqual({ x: 10, y: 10, width: 50, height: 50 });
+    });
+
+    it('reports entries that refer to nothing or are incomplete', () => {
+        const model = parse([
+            ...BODY,
+            'layout {',
+            '  P9 10,10 50,50',
+            '  P1 10,10 50',
+            '  P2 10,10 0,50',
+            '  P2 --> PO1 1,2 3,4',
+            '  P1 --> PO1 1,2 3',
+            '  system "Nowhere" 0,0 10,10',
+            '}',
+        ]);
+        expect(model.errors).toEqual([
+            "Line 12: Element 'P9' is not defined",
+            "Line 13: Element 'P1' needs x,y and a positive width,height",
+            "Line 14: Element 'P2' needs x,y and a positive width,height",
+            "Line 15: Connection 'P2 --> PO1' is not defined",
+            "Line 16: Connection 'P1 --> PO1' needs at least two x,y points",
+            'Line 17: System "Nowhere" is not defined',
+        ]);
+    });
+
+    it('does not disturb identifiers that contain digits', () => {
+        const model = parse(['product P1 "a"', 'process_operator PO12 "b"', 'P1 --> PO12']);
+        expect(model.errors).toEqual([]);
+        expect(model.flows).toHaveLength(1);
+    });
+});
+
+describe('layout block: the word, numbers and items written alike', () => {
+    const read = (lines: string[]) =>
+        new FpdParser(['@startfpd', ...lines, '@endfpd'].join('\n')).parse();
+
+    it('keeps `layout` usable as an element id', () => {
+        const model = read([
+            'product layout "Layout plan"',
+            'process_operator PO1 "Build"',
+            'layout --> PO1',
+            'layout {',
+            '  layout 10,20 50,50',
+            '  layout --> PO1 1,2 3,4',
+            '}',
+        ]);
+        expect(model.errors).toEqual([]);
+        expect(model.states.map((s) => s.id)).toEqual(['layout']);
+        expect(model.flows).toHaveLength(1);
+        expect(model.layout!.elements['layout']).toEqual({ x: 10, y: 20, width: 50, height: 50 });
+        expect(model.layout!.connections[model.flows[0].id]).toEqual([
+            [1, 2],
+            [3, 4],
+        ]);
+    });
+
+    it('still rejects a layout block inside a system', () => {
+        const model = read(['system "A" {', '  product P1 "a"', '  layout {', '  }', '}']);
+        expect(model.errors).toEqual(['Line 4: layout cannot be used inside a system block']);
+    });
+
+    it('reads numbers with nothing before or after the dot', () => {
+        const model = read(['product P1 "a"', 'layout {', '  P1 .5,1. -.25,4', '}']);
+        // The width is negative, so the entry is refused; the numbers are what counts here.
+        expect(model.errors).toEqual([
+            "Line 4: Element 'P1' needs x,y and a positive width,height",
+        ]);
+        const ok = read(['product P1 "a"', 'layout {', '  P1 .5,1. 3.,4', '}']);
+        expect(ok.errors).toEqual([]);
+        expect(ok.layout!.elements['P1']).toEqual({ x: 0.5, y: 1, width: 3, height: 4 });
+        const negative = read(['product P1 "a"', 'layout {', '  P1 -.5,-1. 3,4', '}']);
+        expect(negative.layout!.elements['P1']).toEqual({ x: -0.5, y: -1, width: 3, height: 4 });
+    });
+
+    it('does not take the dots of a usage for part of a number', () => {
+        const model = read([
+            'process_operator PO1 "a"',
+            'technical_resource TR1 "b"',
+            'PO1 <..> TR1',
+        ]);
+        expect(model.errors).toEqual([]);
+        expect(model.usages).toHaveLength(1);
+    });
+
+    const TWINS = [
+        'system "A" {',
+        '  product P1 "a"',
+        '  process_operator PO1 "b"',
+        '  P1 --> PO1',
+        '  P1 --> PO1',
+        '}',
+        'system "A" {',
+        '  product P2 "c"',
+        '}',
+    ];
+
+    it('pins the system and the connection an entry names with #n', () => {
+        const model = read([
+            ...TWINS,
+            'layout {',
+            '  system "A" #2 500,0 100,100',
+            '  P1 --> PO1 #2 1,2 3,4',
+            '}',
+        ]);
+        expect(model.errors).toEqual([]);
+        expect(model.layout!.systems).toEqual({
+            system_2: { x: 500, y: 0, width: 100, height: 100 },
+        });
+        expect(model.layout!.connections).toEqual({
+            flow_2: [
+                [1, 2],
+                [3, 4],
+            ],
+        });
+    });
+
+    it('takes entries without #n in the order of the document, and reports a missing one', () => {
+        const model = read([
+            ...TWINS,
+            'layout {',
+            '  system "A" 0,0 100,100',
+            '  system "A" 500,0 100,100',
+            '  system "A" #3 900,0 100,100',
+            '  system "A" #1 900,0 100,100',
+            '}',
+        ]);
+        expect(Object.keys(model.layout!.systems)).toEqual(['system_1', 'system_2']);
+        expect(model.errors).toEqual([
+            'Line 14: System "A" #3 is not defined',
+            'Line 15: System "A" #1 is not defined',
+        ]);
+    });
+
+    it('writes #n where an earlier item of the same name has no entry, and reads it back', () => {
+        const model = read(TWINS);
+        model.layout = {
+            elements: {},
+            systems: { system_2: { x: 500, y: 0, width: 100, height: 100 } },
+            connections: {
+                flow_2: [
+                    [1, 2],
+                    [3, 4],
+                ],
+            },
+        };
+        const text = exportText(model);
+        expect(text).toContain('  system "A" #2 500,0 100,100');
+        expect(text).toContain('  P1 --> PO1 #2 1,2 3,4');
+        const again = new FpdParser(text).parse();
+        expect(again.errors).toEqual([]);
+        expect(again.layout).toEqual(model.layout);
+
+        // With every twin pinned, no number is needed.
+        model.layout.systems['system_1'] = { x: 0, y: 0, width: 100, height: 100 };
+        model.layout.connections['flow_1'] = model.layout.connections['flow_2'];
+        expect(exportText(model)).not.toContain('#');
     });
 });

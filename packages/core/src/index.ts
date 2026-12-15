@@ -12,7 +12,11 @@ export type {
     Flow,
     Usage,
     SystemLimit,
+    Bounds,
+    LayoutPoint,
+    ModelLayout,
 } from './models/fpdModel';
+export { createModelLayout } from './models/fpdModel';
 
 export type { ProcessModel } from './models/processModel';
 export { createProcessModel } from './models/processModel';
@@ -22,7 +26,7 @@ export { TokenType } from './parser/syntax';
 export type { Token } from './parser/lexer';
 export { Lexer, LexerError } from './parser/lexer';
 export { FpdParser, ParseError } from './parser/parser';
-export { validateConnections } from './parser/validator';
+export { validateConnections, validateConnectivity } from './parser/validator';
 
 // Layout
 export type {
@@ -53,7 +57,11 @@ export { exportText } from './export/textExporter';
 export { exportPdf } from './export/pdfExporter';
 export type { PageSizeOption, OrientationOption, PdfOptions } from './export/pdfExporter';
 
+export { exportAml, buildAml } from './aml/amlExporter';
+export type { AmlExportOptions, AmlExportResult } from './aml/amlExporter';
+
 // Import
+export { importAml, isAmlContent } from './aml/amlImporter';
 export { detectFormat, importXml } from './import/xmlImporter';
 
 // Facade

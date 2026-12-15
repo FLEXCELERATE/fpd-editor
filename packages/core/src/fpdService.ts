@@ -2,13 +2,15 @@
 
 import { ProcessModel } from './models/processModel';
 import { FpdParser } from './parser/parser';
-import { validateConnections } from './parser/validator';
+import { validateConnections, validateConnectivity } from './parser/validator';
 import { computeLayout, DiagramLayout } from './services/layout';
 import { renderSvg } from './services/svgRenderer';
 import { exportText } from './export/textExporter';
 import { exportXml } from './export/xmlExporter';
 import { exportPdf, PdfOptions } from './export/pdfExporter';
 import { detectFormat, importXml } from './import/xmlImporter';
+import { buildAml, type AmlExportResult } from './aml/amlExporter';
+import { importAml } from './aml/amlImporter';
 
 export interface ParseResult {
     model: ProcessModel;
@@ -21,7 +23,7 @@ export class FpdService {
         const parser = new FpdParser(source);
         const model = parser.parse();
 
-        const validationErrors = validateConnections(model);
+        const validationErrors = [...validateConnections(model), ...validateConnectivity(model)];
         if (validationErrors.length > 0) {
             model.warnings.push(...validationErrors);
         }
@@ -53,41 +55,70 @@ export class FpdService {
         return exportXml(model);
     }
 
+    /**
+     * Export FPD source text to AutomationML (VDI_FPD domain library), layout
+     * included, together with warnings about what AutomationML cannot express
+     * and was left out. Callers with a user in front of them should show those.
+     */
+    buildAml(source: string, fileName?: string): AmlExportResult {
+        const { model, diagram } = this.parse(source);
+        return buildAml(model, diagram, { fileName });
+    }
+
+    /** As `buildAml`, but only the document text. */
+    exportAml(source: string, fileName?: string): string {
+        return this.buildAml(source, fileName).xml;
+    }
+
     /** Export (reformat) FPD source text. */
     exportText(source: string): string {
         const { model } = this.parse(source);
         return exportText(model);
     }
 
-    /** Import a file (text or XML) and return model, diagram, and generated FPD source. */
+    /**
+     * Import a file (text, XML or AutomationML) and return model, diagram, and generated FPD source.
+     *
+     * `importWarnings` are the warnings about the imported file itself: what could
+     * not be taken over. They are also part of `model.warnings`, but unlike the
+     * rest of those they cannot be found again by parsing `source`.
+     */
     importFile(
         content: string,
         filename: string,
-    ): { model: ProcessModel; diagram: DiagramLayout; source: string } {
+    ): { model: ProcessModel; diagram: DiagramLayout; source: string; importWarnings: string[] } {
         const format = detectFormat(filename, content);
 
         let model: ProcessModel;
         let source: string;
+        let importWarnings: string[] = [];
 
-        if (format === 'xml') {
+        if (format === 'aml') {
+            // The text is what the editor keeps, so model and drawing are read from
+            // it: what is shown after the import is what the text says.
+            const result = importAml(content);
+            source = result.source;
+            model = new FpdParser(source).parse();
+            importWarnings = [...result.model.warnings, ...result.warnings];
+            model.warnings.push(...importWarnings);
+        } else if (format === 'xml') {
             const result = importXml(content);
             model = result.model;
             source = result.source;
-            if (result.xsdWarnings.length > 0) {
-                model.warnings.push(...result.xsdWarnings);
-            }
+            importWarnings = [...result.xsdWarnings];
+            model.warnings.push(...importWarnings);
         } else {
             const parser = new FpdParser(content);
             model = parser.parse();
             source = content;
         }
 
-        const validationErrors = validateConnections(model);
+        const validationErrors = [...validateConnections(model), ...validateConnectivity(model)];
         if (validationErrors.length > 0) {
             model.warnings.push(...validationErrors);
         }
 
         const diagram = computeLayout(model);
-        return { model, diagram, source };
+        return { model, diagram, source, importWarnings };
     }
 }

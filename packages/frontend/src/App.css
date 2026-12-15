@@ -391,6 +391,11 @@ body,
     color: white;
 }
 
+.toast--warning {
+    background-color: #7a5200;
+    color: white;
+}
+
 .toast--success {
     background-color: #28a745;
     color: white;

@@ -10,12 +10,13 @@ import { StateManager } from './stateManager';
 let stateManager: StateManager | null = null;
 let outputChannel: vscode.OutputChannel | null = null;
 
-type ExportFormat = 'svg' | 'pdf' | 'xml' | 'text';
+type ExportFormat = 'svg' | 'pdf' | 'xml' | 'aml' | 'text';
 
 const FORMAT_INFO: Record<ExportFormat, { extension: string; label: string }> = {
     svg: { extension: '.svg', label: 'SVG Image' },
     pdf: { extension: '.pdf', label: 'PDF Document' },
     xml: { extension: '.xml', label: 'VDI 3682 XML' },
+    aml: { extension: '.aml', label: 'AutomationML' },
     text: { extension: '.fpd', label: 'FPD Text' },
 };
 
@@ -55,6 +56,7 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
     try {
         const service = stateManager.getService();
         let data: Uint8Array | string;
+        let warnings: string[] = [];
 
         switch (format) {
             case 'svg':
@@ -65,6 +67,9 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
                 break;
             case 'xml':
                 data = service.exportXml(source);
+                break;
+            case 'aml':
+                ({ xml: data, warnings } = service.buildAml(source, path.basename(saveUri.fsPath)));
                 break;
             case 'text':
                 data = service.exportText(source);
@@ -77,9 +82,17 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
             fs.writeFileSync(saveUri.fsPath, Buffer.from(data));
         }
 
-        vscode.window.showInformationMessage(
-            `Exported ${info.label}: ${path.basename(saveUri.fsPath)}`,
-        );
+        if (warnings.length > 0) {
+            // The file is written, but without what the format cannot express.
+            for (const w of warnings) outputChannel?.appendLine(`Export warning: ${w}`);
+            vscode.window.showWarningMessage(
+                `Exported ${info.label}: ${path.basename(saveUri.fsPath)}, with ${warnings.length} warning(s). ${warnings.join(' ')}`,
+            );
+        } else {
+            vscode.window.showInformationMessage(
+                `Exported ${info.label}: ${path.basename(saveUri.fsPath)}`,
+            );
+        }
     } catch (error) {
         const raw = error instanceof Error ? error.message : String(error);
         // Sanitize: strip file paths and internal details
