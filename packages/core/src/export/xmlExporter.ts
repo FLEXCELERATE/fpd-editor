@@ -14,7 +14,7 @@
 import { Flow, Usage } from '../models/fpdModel';
 import { STATE_TYPE_MAP, FLOW_TYPE_MAP } from '../models/constants';
 import { ProcessModel } from '../models/processModel';
-import { topLevel } from '../models/levels';
+import { isDecomposed, topLevel } from '../models/levels';
 import { escapeXml } from '../utils';
 
 const VDI3682_NAMESPACE = 'http://www.vdivde.de/3682';
@@ -88,8 +88,29 @@ function usagesElementXml(indent: string, usagesList: Usage[]): string {
  * @returns A string containing VDI 3682 XML compatible with the HSU schema.
  */
 export function exportXml(model: ProcessModel): string {
-    // Sub-processes are not written yet: the top level only.
-    model = topLevel(model);
+    return buildXml(model).xml;
+}
+
+export interface XmlExportResult {
+    xml: string;
+    /** What the file does not hold. */
+    warnings: string[];
+}
+
+/** As `exportXml`, together with warnings about what was left out. */
+export function buildXml(model: ProcessModel): XmlExportResult {
+    const warnings: string[] = [];
+    if (isDecomposed(model)) {
+        const names = (model.subProcesses ?? []).map((sub) => `'${sub.operatorId}'`);
+        warnings.push(
+            `Sub-processes are not written to VDI 3682 XML: the file holds the top level ` +
+                `only, without the detail of ${names.join(', ')}`,
+        );
+    }
+    return { xml: topLevelXml(topLevel(model)), warnings };
+}
+
+function topLevelXml(model: ProcessModel): string {
     // --- Build lookup indices ---
     const sourceFlows: Record<string, Flow[]> = {};
     const targetFlows: Record<string, Flow[]> = {};

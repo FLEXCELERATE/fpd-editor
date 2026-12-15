@@ -402,7 +402,11 @@ describe('AutomationML round trip', () => {
         };
     };
 
-    for (const name of ['dosing-module.fpd', 'manufacturing-line.fpd']) {
+    for (const name of [
+        'dosing-module.fpd',
+        'manufacturing-line.fpd',
+        'dosing-module-decomposed.fpd',
+    ]) {
         it(`keeps ${name} through fpd -> aml -> fpd`, () => {
             const source = example(name);
             const imported = svc.importFile(svc.exportAml(source), 'export.aml');

@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { FpdParser } from '../../parser/parser';
 import { exportText } from '../../export/textExporter';
-import { computeLayout, computeLevelLayout } from '../../services/layout';
+import { computeAllLayouts, computeLayout, computeLevelLayout } from '../../services/layout';
+import { PDFDocument } from 'pdf-lib';
 import { renderSvg } from '../../services/svgRenderer';
 import { validateModel } from '../../parser/validator';
 import { FpdService } from '../../fpdService';
@@ -445,5 +446,45 @@ describe('drawing of a level', () => {
         expect(service.level(model)?.path).toEqual([]);
         expect(service.level(model, 'O1b')?.path.map((s) => s.label)).toHaveLength(2);
         expect(service.level(model, 'O1a')).toBeUndefined();
+    });
+});
+
+describe('exports of a decomposed model', () => {
+    const service = new FpdService();
+
+    it('lists the drawings of all levels, outer before inner', () => {
+        const model = new FpdParser(DECOMPOSED).parse();
+        expect(computeAllLayouts(model).map((level) => level.operatorId)).toEqual([
+            undefined,
+            'O1',
+            'O1b',
+        ]);
+    });
+
+    it('writes a PDF with one page per level, or one level alone', async () => {
+        const pages = async (bytes: Uint8Array): Promise<number> =>
+            (await PDFDocument.load(bytes)).getPageCount();
+        expect(await pages(await service.exportPdf(DECOMPOSED))).toBe(3);
+        expect(await pages(await service.exportPdf(DECOMPOSED, undefined, 'O1b'))).toBe(1);
+        await expect(service.exportPdf(DECOMPOSED, undefined, 'O1a')).rejects.toThrow(
+            "'O1a' is not a process operator with a sub-process",
+        );
+    });
+
+    it('draws one level as SVG', () => {
+        expect(service.exportSvg(DECOMPOSED)).toContain('data-element-id="O1"');
+        const inner = service.exportSvg(DECOMPOSED, 'O1');
+        expect(inner).toContain('data-element-id="O1a"');
+        expect(inner).not.toContain('data-element-id="O1"');
+        expect(() => service.exportSvg(DECOMPOSED, 'nope')).toThrow('sub-process');
+    });
+
+    it('says that VDI 3682 XML holds the top level only', () => {
+        const { xml, warnings } = service.buildXml(DECOMPOSED);
+        expect(warnings).toEqual([
+            "Sub-processes are not written to VDI 3682 XML: the file holds the top level only, without the detail of 'O1', 'O1b'",
+        ]);
+        expect(xml).not.toContain('O1a');
+        expect(service.buildXml('@startfpd\nproduct P1 "a"\n@endfpd').warnings).toEqual([]);
     });
 });

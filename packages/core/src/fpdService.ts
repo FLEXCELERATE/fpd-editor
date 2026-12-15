@@ -3,11 +3,16 @@
 import { ProcessModel } from './models/processModel';
 import { FpdParser } from './parser/parser';
 import { validateModel } from './parser/validator';
-import { computeLayout, computeLevelLayout, DiagramLayout } from './services/layout';
+import {
+    computeAllLayouts,
+    computeLayout,
+    computeLevelLayout,
+    DiagramLayout,
+} from './services/layout';
 import { levelPath, type LevelStep } from './models/levels';
 import { renderSvg } from './services/svgRenderer';
 import { exportText } from './export/textExporter';
-import { exportXml } from './export/xmlExporter';
+import { buildXml, type XmlExportResult } from './export/xmlExporter';
 import { exportPdf, PdfOptions } from './export/pdfExporter';
 import { detectFormat, importXml } from './import/xmlImporter';
 import { buildAml, type AmlExportResult } from './aml/amlExporter';
@@ -50,27 +55,64 @@ export class FpdService {
         return diagram ? { diagram, path: levelPath(model, operatorId) } : undefined;
     }
 
-    /** Render FPD source text to an SVG string. */
-    renderSvg(source: string): string {
-        const { diagram } = this.parse(source);
-        return renderSvg(diagram);
-    }
-
-    /** Export FPD source text to SVG format. */
-    exportSvg(source: string): string {
-        return this.renderSvg(source);
-    }
-
-    /** Export FPD source text to PDF format. */
-    async exportPdf(source: string, options?: PdfOptions): Promise<Uint8Array> {
+    /**
+     * Render FPD source text to an SVG string: the top level, or the
+     * sub-process of `operatorId`.
+     *
+     * @throws When the operator has no sub-process.
+     */
+    renderSvg(source: string, operatorId?: string | null): string {
         const { model, diagram } = this.parse(source);
-        return exportPdf(diagram, { title: model.title, ...options });
+        if (operatorId === undefined || operatorId === null) {
+            return renderSvg(diagram);
+        }
+        return renderSvg(this.levelOrThrow(model, operatorId));
+    }
+
+    /** Export FPD source text to SVG format; see `renderSvg`. */
+    exportSvg(source: string, operatorId?: string | null): string {
+        return this.renderSvg(source, operatorId);
+    }
+
+    /**
+     * Export FPD source text to PDF format: one page per level, the top level
+     * first. With `operatorId`, only the sub-process of that operator.
+     *
+     * @throws When the operator has no sub-process.
+     */
+    async exportPdf(
+        source: string,
+        options?: PdfOptions,
+        operatorId?: string | null,
+    ): Promise<Uint8Array> {
+        const { model } = this.parse(source);
+        const pages =
+            operatorId === undefined || operatorId === null
+                ? computeAllLayouts(model).map((level) => level.diagram)
+                : [this.levelOrThrow(model, operatorId)];
+        return exportPdf(pages, { title: model.title, ...options });
+    }
+
+    private levelOrThrow(model: ProcessModel, operatorId: string): DiagramLayout {
+        const diagram = computeLevelLayout(model, operatorId);
+        if (!diagram) {
+            throw new Error(`'${operatorId}' is not a process operator with a sub-process`);
+        }
+        return diagram;
     }
 
     /** Export FPD source text to VDI 3682 XML. */
     exportXml(source: string): string {
+        return this.buildXml(source).xml;
+    }
+
+    /**
+     * As `exportXml`, together with warnings about what the file does not hold
+     * (sub-processes). Callers with a user in front of them should show those.
+     */
+    buildXml(source: string): XmlExportResult {
         const { model } = this.parse(source);
-        return exportXml(model);
+        return buildXml(model);
     }
 
     /**

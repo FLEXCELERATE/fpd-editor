@@ -86,9 +86,12 @@ export function ExportMenu({ getSvgElement, processTitle, levelName }: ExportMen
                         // The file is written without what AutomationML cannot
                         // express; say so instead of leaving it out silently.
                         aml.warnings.forEach((w) => showToast(w, 'warning'));
+                    } else if (format === 'xml') {
+                        const xml = await exportXml(source);
+                        blob = xml.blob;
+                        xml.warnings.forEach((w) => showToast(w, 'warning'));
                     } else {
-                        blob =
-                            format === 'xml' ? await exportXml(source) : await exportText(source);
+                        blob = await exportText(source);
                     }
                     downloadBlob(blob, fname);
                 }

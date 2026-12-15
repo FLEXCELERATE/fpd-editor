@@ -541,4 +541,11 @@ test('sub-processes survive AutomationML export and import', async ({ page }) =>
     // And out again: the same document.
     const undated = (text: string): string => text.replace(/LastWritingDateTime="[^"]*"/, '');
     expect(undated(await exportThroughMenu('AutomationML'))).toBe(undated(aml));
+
+    // VDI 3682 XML holds the top level only, and says so.
+    const xml = await exportThroughMenu('VDI 3682 XML');
+    expect(xml).not.toContain('O1a');
+    await expect(page.locator('.toast--warning')).toContainText(
+        'Sub-processes are not written to VDI 3682 XML',
+    );
 });

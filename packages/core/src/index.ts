@@ -51,7 +51,12 @@ export type {
     SystemLimitRect,
     DiagramLayout,
 } from './services/layout';
-export { createLayoutConfig, computeLayout, computeLevelLayout } from './services/layout';
+export {
+    createLayoutConfig,
+    computeLayout,
+    computeLevelLayout,
+    computeAllLayouts,
+} from './services/layout';
 
 // Design tokens
 export {
@@ -67,7 +72,8 @@ export {
 export { renderSvg } from './services/svgRenderer';
 
 // Export
-export { exportXml } from './export/xmlExporter';
+export { exportXml, buildXml } from './export/xmlExporter';
+export type { XmlExportResult } from './export/xmlExporter';
 export { exportText } from './export/textExporter';
 export { exportPdf } from './export/pdfExporter';
 export type { PageSizeOption, OrientationOption, PdfOptions } from './export/pdfExporter';

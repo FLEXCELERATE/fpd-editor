@@ -1665,6 +1665,36 @@ export function computeLevelLayout(
     return level ? computeLayout(level, config) : undefined;
 }
 
+/**
+ * The drawings of all levels: the top level first, then every sub-process, an
+ * outer one before those inside it. `operatorId` is undefined for the top level.
+ */
+export function computeAllLayouts(
+    model: ProcessModel,
+    config?: LayoutConfig,
+): Array<{ operatorId?: string; diagram: DiagramLayout }> {
+    const all: Array<{ operatorId?: string; diagram: DiagramLayout }> = [
+        { diagram: computeLayout(model, config) },
+    ];
+    const detailed = subProcessIds(model);
+    const seen = new Set<string>();
+    const below = (level: string | undefined): void => {
+        for (const po of model.processOperators) {
+            const outer =
+                po.systemId !== undefined && detailed.has(po.systemId) ? po.systemId : undefined;
+            if (!detailed.has(po.id) || outer !== level || seen.has(po.id)) {
+                continue;
+            }
+            seen.add(po.id);
+            const diagram = computeLevelLayout(model, po.id, config);
+            if (diagram) all.push({ operatorId: po.id, diagram });
+            below(po.id);
+        }
+    };
+    below(undefined);
+    return all;
+}
+
 function layoutLevel(model: ProcessModel, config?: LayoutConfig): DiagramLayout {
     if (!config) {
         config = createLayoutConfig();

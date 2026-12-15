@@ -312,11 +312,34 @@ function drawProcessOperator(
     const fitted = fitBoxText(
         hasName ? [el.id, label] : [el.id],
         w - 12 * scale,
-        h - 8 * scale,
+        h - (8 + (el.decomposed ? 26 : 0)) * scale,
         PROCESS_LABEL_FONT_SIZE * scale,
         7 * scale,
     );
     drawBoxText(page, fitted.lines, fitted.fontSize, fitted.lineHeight, px + w / 2, py + h / 2);
+
+    // The mark of an operator that is detailed by a sub-process: a small box
+    // with a plus at the middle of the lower edge, as in the SVG.
+    if (el.decomposed) {
+        const size = 11 * scale;
+        const left = px + w / 2 - size / 2;
+        const bottom = py + 2 * scale;
+        const arm = size / 2 - 2.5 * scale;
+        const cx = left + size / 2;
+        const cy = bottom + size / 2;
+        page.drawRectangle({
+            x: left,
+            y: bottom,
+            width: size,
+            height: size,
+            color: COLORS['white'],
+            borderColor: COLORS['black'],
+            borderWidth: 1 * scale,
+        });
+        const line = { thickness: 1.2 * scale, color: COLORS['black'] };
+        page.drawLine({ start: { x: cx - arm, y: cy }, end: { x: cx + arm, y: cy }, ...line });
+        page.drawLine({ start: { x: cx, y: cy - arm }, end: { x: cx, y: cy + arm }, ...line });
+    }
 }
 
 function drawTechnicalResource(
@@ -451,12 +474,16 @@ function drawConnection(
 // ---------------------------------------------------------------------------
 
 /**
- * Render a DiagramLayout as a PDF document.
+ * Render a DiagramLayout as a PDF document; several of them, the levels of a
+ * decomposed process, as one page each.
  *
  * Uses the same positions and shapes as the SVG renderer so
  * the output matches the preview exactly.
  */
-export async function exportPdf(diagram: DiagramLayout, options?: PdfOptions): Promise<Uint8Array> {
+export async function exportPdf(
+    diagram: DiagramLayout | DiagramLayout[],
+    options?: PdfOptions,
+): Promise<Uint8Array> {
     const pageSize: PageSizeOption = options?.pageSize ?? 'A4';
     const orientation: OrientationOption = options?.orientation ?? 'landscape';
     const author: string | undefined = options?.author;
@@ -464,6 +491,42 @@ export async function exportPdf(diagram: DiagramLayout, options?: PdfOptions): P
 
     const [pageWidth, pageHeight] = getPageSize(pageSize, orientation);
 
+    // Create PDF
+    const pdfDoc = await PDFDocument.create();
+    if (title) pdfDoc.setTitle(title);
+    pdfDoc.setSubject('VDI 3682 Formalized Process Description');
+    pdfDoc.setCreator('FPD Editor');
+    if (author) pdfDoc.setAuthor(author);
+
+    // Standard fonts only support WinAnsi encoding; sanitize every string we
+    // draw so non-WinAnsi characters become '?' instead of crashing the export.
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const sanitize = makeTextSanitizer(font);
+
+    const diagrams = Array.isArray(diagram) ? diagram : [diagram];
+    for (const each of diagrams.length > 0 ? diagrams : [EMPTY_DIAGRAM]) {
+        drawDiagramPage(pdfDoc, font, sanitize, each, pageWidth, pageHeight);
+    }
+
+    return pdfDoc.save();
+}
+
+const EMPTY_DIAGRAM: DiagramLayout = {
+    elements: [],
+    connections: [],
+    systemLimits: [],
+    systemLimit: null,
+};
+
+/** One page with one diagram, scaled to fit and centred. */
+function drawDiagramPage(
+    pdfDoc: PDFDocument,
+    font: PDFFont,
+    sanitize: (text: string) => string,
+    diagram: DiagramLayout,
+    pageWidth: number,
+    pageHeight: number,
+): void {
     const elements = diagram.elements || [];
     const connections = diagram.connections || [];
     const systemLimits = diagram.systemLimits || [];
@@ -485,18 +548,6 @@ export async function exportPdf(diagram: DiagramLayout, options?: PdfOptions): P
     const scaledH = bounds.height * scale;
     const offsetX = margin + (availW - scaledW) / 2;
     const offsetY = margin + (availH - scaledH) / 2;
-
-    // Create PDF
-    const pdfDoc = await PDFDocument.create();
-    if (title) pdfDoc.setTitle(title);
-    pdfDoc.setSubject('VDI 3682 Formalized Process Description');
-    pdfDoc.setCreator('FPD Editor');
-    if (author) pdfDoc.setAuthor(author);
-
-    // Standard fonts only support WinAnsi encoding; sanitize every string we
-    // draw so non-WinAnsi characters become '?' instead of crashing the export.
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-    const sanitize = makeTextSanitizer(font);
 
     const page = pdfDoc.addPage([pageWidth, pageHeight]);
     page.setFont(font);
@@ -532,6 +583,4 @@ export async function exportPdf(diagram: DiagramLayout, options?: PdfOptions): P
             drawTechnicalResource(page, safeEl, bounds, pageHeight, scale, offsetX, offsetY);
         }
     }
-
-    return pdfDoc.save();
 }
