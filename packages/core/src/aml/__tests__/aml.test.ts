@@ -406,6 +406,7 @@ describe('AutomationML round trip', () => {
         'dosing-module.fpd',
         'manufacturing-line.fpd',
         'dosing-module-decomposed.fpd',
+        'dosing-module-three-levels.fpd',
     ]) {
         it(`keeps ${name} through fpd -> aml -> fpd`, () => {
             const source = example(name);
