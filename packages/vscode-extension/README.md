@@ -12,7 +12,7 @@
 
 Rich syntax highlighting for `.fpd` files with TextMate grammar support:
 
-- **Keywords**: `product`, `energy`, `information`, `process_operator`, `technical_resource`, `system`, `title`
+- **Keywords**: `product`, `energy`, `information`, `process_operator`, `technical_resource`, `system`, `title`, `layout`
 - **Operators**: `-->` (flow), `-.->` (alternative flow), `==>` (parallel flow), `<..>` (usage)
 - **Annotations**: `@boundary`, `@boundary-top/-bottom/-left/-right`, `@internal`
 - **Block delimiters**: `@startfpd`, `@endfpd`
@@ -229,6 +229,31 @@ Use `//` for single-line comments:
 // This is a comment
 product P1 "Water"  // Inline comment
 ```
+
+### Layout Block
+
+The diagram is laid out automatically. A `layout` block pins positions where the drawing has to stay as it is, for example after importing an AutomationML file that was drawn in another tool. Everything the block does not mention is still placed and routed automatically.
+
+```fpd
+layout {
+  system "Reactor" 100,100 600,400      // x,y width,height
+  P1 75,250 50,50                       // x,y width,height
+  P1 --> PO1 125,275 200,275 200,300    // every point of the path
+}
+```
+
+A sub-process has a section of its own, named after its operator. The first entry is the frame of the sub-process:
+
+```fpd
+layout {
+  O1 {
+    O1 100,100 500,600                  // the frame of the sub-process
+    O1a 225,200 150,80
+  }
+}
+```
+
+Where several systems share a name, `#n` says which one is meant: `system "Cell" #2 900,50 300,300`. Outside the block, `layout` stays an ordinary word. Remove the block to return to the automatic layout.
 
 ## Extension Settings
 
