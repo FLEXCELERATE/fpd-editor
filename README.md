@@ -293,7 +293,7 @@ PO1 <..> TR1
 
 ### Industry Example: FLEXCELERATE DosingModule_v01
 
-The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd); [docs/examples/dosing-module-decomposed.fpd](docs/examples/dosing-module-decomposed.fpd) is the same module with the operator "Storing" detailed by a sub-process.
+The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd); [docs/examples/dosing-module-decomposed.fpd](docs/examples/dosing-module-decomposed.fpd) is the same module with the operator "Storing" detailed by a sub-process. [docs/examples/dosing-module-three-levels.fpd](docs/examples/dosing-module-three-levels.fpd) shows it on three levels: two coarse steps "Storage" and "Dosing", the operators of the module below them, and "Storing" detailed once more.
 
 ```fpd
 @startfpd
