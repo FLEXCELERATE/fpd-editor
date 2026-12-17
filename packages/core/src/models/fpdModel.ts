@@ -63,6 +63,15 @@ export interface Usage {
     systemId?: string;
 }
 
+/**
+ * The sub-process that details a process operator (the block written after it).
+ * Its elements and connections carry the operator's id as `systemId`.
+ */
+export interface SubProcess {
+    operatorId: string;
+    lineNumber?: number;
+}
+
 export interface SystemLimit {
     id: string;
     identification: Identification;
@@ -93,6 +102,12 @@ export interface ModelLayout {
     systems: Record<string, Bounds>;
     /** Flow or usage id -> full path, first point at the source, last at the target. */
     connections: Record<string, LayoutPoint[]>;
+    /**
+     * Operator id -> geometry of its sub-process, which is a drawing of its own.
+     * A boundary state has a place on every level it appears on; the frame of
+     * the sub-process is `systems[operatorId]` in here.
+     */
+    levels?: Record<string, ModelLayout>;
 }
 
 export function createModelLayout(): ModelLayout {

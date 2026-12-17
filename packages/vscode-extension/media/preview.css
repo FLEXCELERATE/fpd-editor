@@ -117,3 +117,38 @@ body {
     position: absolute;
     left: 0;
 }
+
+/* Path of the sub-process that is shown */
+#level-path {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: #333333;
+}
+
+#level-path .level-step {
+    font: inherit;
+    padding: 2px 6px;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: #0066b8;
+    cursor: pointer;
+}
+
+#level-path button.level-step:hover {
+    background: #eeeeee;
+    text-decoration: underline;
+}
+
+#level-path .level-step-current {
+    color: #222222;
+    font-weight: 600;
+    cursor: default;
+}
+
+#level-path .level-separator {
+    color: #777777;
+}

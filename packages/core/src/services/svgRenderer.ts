@@ -144,6 +144,30 @@ function renderBoxText(
     );
 }
 
+/** Side length of the mark on an operator that has a sub-process. */
+const DECOMPOSITION_MARK = 11;
+
+/**
+ * The mark of an operator that is detailed by a sub-process: a small box with a
+ * plus at the middle of the lower edge, as known from collapsed sub-processes.
+ */
+function decompositionMark(el: LayoutElement): string {
+    const size = DECOMPOSITION_MARK;
+    const left = el.x + el.width / 2 - size / 2;
+    const top = el.y + el.height - size - 2;
+    const cx = left + size / 2;
+    const cy = top + size / 2;
+    const arm = size / 2 - 2.5;
+    return (
+        `<g data-decomposition-mark="true">` +
+        `<rect x="${left}" y="${top}" width="${size}" height="${size}" ` +
+        `fill="${COLORS['white'] ?? '#ffffff'}" stroke="${COLORS['black']}" stroke-width="1"/>` +
+        `<path d="M ${cx - arm} ${cy} H ${cx + arm} M ${cx} ${cy - arm} V ${cy + arm}" ` +
+        `stroke="${COLORS['black']}" stroke-width="1.2" fill="none"/>` +
+        `</g>`
+    );
+}
+
 function renderProcessOperator(el: LayoutElement): string {
     const { x, y, width: w, height: h } = el;
     const eid = escapeXml(el.id);
@@ -154,7 +178,8 @@ function renderProcessOperator(el: LayoutElement): string {
     const fitted = fitBoxText(
         hasName ? [eid, label] : [eid],
         w - 12,
-        h - 8,
+        // The mark of a sub-process takes the lower edge.
+        h - 8 - (el.decomposed ? 2 * (DECOMPOSITION_MARK + 2) : 0),
         PROCESS_LABEL_FONT_SIZE,
     );
 
@@ -174,8 +199,9 @@ function renderProcessOperator(el: LayoutElement): string {
     const lineNum = el.lineNumber || '';
     const attrs =
         `data-element-id="${eid}" data-element-type="processOperator" ` +
-        `data-line-number="${lineNum}"`;
-    return `<g ${attrs}>${shape}${text}</g>\n`;
+        `data-line-number="${lineNum}"` +
+        (el.decomposed ? ' data-decomposed="true"' : '');
+    return `<g ${attrs}>${shape}${text}${el.decomposed ? decompositionMark(el) : ''}</g>\n`;
 }
 
 function renderTechnicalResource(el: LayoutElement): string {

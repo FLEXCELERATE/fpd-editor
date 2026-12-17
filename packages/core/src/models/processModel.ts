@@ -5,6 +5,7 @@ import {
     ModelLayout,
     ProcessOperator,
     State,
+    SubProcess,
     SystemLimit,
     TechnicalResource,
     Usage,
@@ -18,6 +19,8 @@ export interface ProcessModel {
     technicalResources: TechnicalResource[];
     flows: Flow[];
     usages: Usage[];
+    /** Operators detailed by a sub-process; absent when nothing is decomposed (see models/levels). */
+    subProcesses?: SubProcess[];
     /** Geometry pinned by the document (the `layout` block); absent when everything is automatic. */
     layout?: ModelLayout;
     errors: string[];

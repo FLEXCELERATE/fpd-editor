@@ -415,3 +415,48 @@ body,
 .toast__close:hover {
     opacity: 1;
 }
+
+/* Path of the sub-process that is shown, above the diagram */
+.level-path {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 4px 10px;
+    font-size: 12px;
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-color);
+}
+
+.level-path__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.level-path__separator {
+    color: var(--text-secondary);
+    padding: 0 2px;
+}
+
+.level-path__step {
+    font: inherit;
+    padding: 2px 6px;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: #6cb6ff;
+    cursor: pointer;
+}
+
+button.level-path__step:hover {
+    background: var(--bg-tertiary);
+    text-decoration: underline;
+}
+
+.level-path__step--current {
+    color: var(--text-primary);
+    font-weight: 600;
+    cursor: default;
+}

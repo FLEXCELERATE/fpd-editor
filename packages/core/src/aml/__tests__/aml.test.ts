@@ -402,7 +402,12 @@ describe('AutomationML round trip', () => {
         };
     };
 
-    for (const name of ['dosing-module.fpd', 'manufacturing-line.fpd']) {
+    for (const name of [
+        'dosing-module.fpd',
+        'manufacturing-line.fpd',
+        'dosing-module-decomposed.fpd',
+        'dosing-module-three-levels.fpd',
+    ]) {
         it(`keeps ${name} through fpd -> aml -> fpd`, () => {
             const source = example(name);
             const imported = svc.importFile(svc.exportAml(source), 'export.aml');
@@ -454,10 +459,10 @@ describe('AutomationML round trip', () => {
 
 describe('AutomationML import', () => {
     it.each([
-        ['Showcase-A-WaermetauscherMitRegelung.aml', 4],
-        ['Showcase-B-PharmaChargeUndReinigung.aml', undefined],
-        ['Showcase-C-CncRobotikMontage.aml', undefined],
-    ])('reads %s of the reference mapper', (name, processCount) => {
+        ['Showcase-A-WaermetauscherMitRegelung.aml', 1, 3],
+        ['Showcase-B-PharmaChargeUndReinigung.aml', undefined, undefined],
+        ['Showcase-C-CncRobotikMontage.aml', 2, 3],
+    ])('reads %s of the reference mapper', (name, processCount, subProcessCount) => {
         const { model, source, warnings } = importAml(fixture(name));
         if (processCount !== undefined) {
             expect(model.systemLimits).toHaveLength(processCount);
@@ -465,13 +470,21 @@ describe('AutomationML import', () => {
         expect(model.states.length).toBeGreaterThan(5);
         expect(model.processOperators.length).toBeGreaterThan(2);
         expect(model.flows.length).toBeGreaterThan(5);
-        expect(warnings.some((w) => w.startsWith('Decomposition is not supported yet'))).toBe(true);
+        // The processes that detail an operator became the block of that operator.
+        expect((model.subProcesses ?? []).length).toBeGreaterThan(0);
+        if (subProcessCount !== undefined) {
+            expect(model.subProcesses).toHaveLength(subProcessCount);
+        }
+        expect(warnings.filter((w) => w.includes('sub-process'))).toEqual([]);
         // These files carry no positions, so the layout stays automatic.
         expect(model.layout).toBeUndefined();
 
         // The generated text is valid FPD and describes the same model.
         const reparsed = svc.parse(source);
         expect(reparsed.model.errors).toEqual([]);
+        expect(reparsed.model.subProcesses?.map((sub) => sub.operatorId).sort()).toEqual(
+            model.subProcesses?.map((sub) => sub.operatorId).sort(),
+        );
         // (the text groups states by type, so compare regardless of order)
         expect(reparsed.model.states.map((s) => s.id).sort()).toEqual(
             model.states.map((s) => s.id).sort(),
@@ -482,12 +495,7 @@ describe('AutomationML import', () => {
 
     it('reads the usage and the links of Showcase A', () => {
         const { model, warnings } = importAml(fixture('Showcase-A-WaermetauscherMitRegelung.aml'));
-        expect(model.systemLimits.map((s) => s.label)).toEqual([
-            'Wärmetauschen',
-            'Druckregelung',
-            'Heizmedium aufbereiten',
-            'Wärmeübertragen',
-        ]);
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['Wärmetauschen']);
         const label = (id: string): string =>
             [...model.states, ...model.processOperators, ...model.technicalResources].find(
                 (e) => e.id === id,
@@ -495,6 +503,25 @@ describe('AutomationML import', () => {
         expect(
             model.usages.map((u) => [label(u.processOperatorRef), label(u.technicalResourceRef)]),
         ).toEqual([['Wärmeübertragen', 'Temperatursensor']]);
+        // Three levels below the process, each the block of its operator.
+        const operator = (id: string) => model.processOperators.find((po) => po.id === id)!;
+        expect(
+            model.subProcesses!.map((sub) => {
+                const po = operator(sub.operatorId);
+                const outer = model.processOperators.find((o) => o.id === po.systemId);
+                return [po.label, outer?.label ?? 'top'];
+            }),
+        ).toEqual([
+            ['Wärmeübertragen', 'top'],
+            ['Heizmedium aufbereiten', 'Wärmeübertragen'],
+            ['Druckregelung', 'Heizmedium aufbereiten'],
+        ]);
+        // A state of the outer level is the same state inside, not a copy of it.
+        const hot = model.states.filter((s) => s.label === 'Heißes Medium');
+        expect(hot).toHaveLength(1);
+        expect(model.flows.filter((f) => f.sourceRef === hot[0].id).map((f) => f.systemId)).toEqual(
+            ['system_1', ...model.subProcesses!.map((sub) => sub.operatorId)],
+        );
         expect(warnings).toContain(
             '2 link(s) to elements outside the process description were not imported',
         );
@@ -506,64 +533,100 @@ describe('AutomationML import', () => {
     it('reads a decomposed model drawn in the AutomationML Editor, with its layout', () => {
         const { model, source, warnings } = importAml(fixture('editor-decomposition.aml'));
         expect(model.title).toBe('Demo_IH');
-        expect(model.systemLimits.map((s) => s.label)).toEqual(['Demo', 'stp1_a', 'stp1']);
+        expect(warnings).toEqual([]);
+        // One system; the two processes that detail an operator are its blocks.
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['Demo']);
+        expect(model.subProcesses!.map((sub) => sub.operatorId)).toEqual(['stp1', 'stp1_a']);
+        expect(model.processOperators.map((po) => [po.id, po.systemId])).toEqual([
+            ['stp1', 'system_1'],
+            ['stp1_b', 'stp1'],
+            ['stp1_a', 'stp1'],
+            ['stp1_a_2', 'stp1_a'],
+            ['stp1_a_1', 'stp1_a'],
+        ]);
+        // The copies of the two states in the sub-process are the states themselves.
+        expect(model.states.map((s) => s.id).sort()).toEqual(['inputMaterial', 'outputmaterial']);
         expect(model.flows.filter((f) => f.flowType === 'alternativeFlow')).toHaveLength(4);
-        expect(warnings.some((w) => w.startsWith('Decomposition is not supported yet'))).toBe(true);
+        expect(
+            model.flows
+                .filter((f) => f.systemId === 'stp1')
+                .map((f) => `${f.sourceRef}>${f.targetRef}`),
+        ).toEqual([
+            'inputMaterial>stp1_a',
+            'inputMaterial>stp1_b',
+            'stp1_a>outputmaterial',
+            'stp1_b>outputmaterial',
+        ]);
+        // The inner sub-process has no copies: its links reach out to the copies
+        // one level up, and are connections of the inner sub-process all the same.
+        expect(
+            model.flows
+                .filter((f) => f.systemId === 'stp1_a')
+                .map((f) => `${f.sourceRef}>${f.targetRef}`)
+                .sort(),
+        ).toEqual([
+            'inputMaterial>stp1_a_1',
+            'inputMaterial>stp1_a_2',
+            'stp1_a_1>outputmaterial',
+            'stp1_a_2>outputmaterial',
+        ]);
 
-        // The editor placed everything, so the drawing is taken over ...
-        expect(model.layout).toBeDefined();
-        // (the process that stands for itself comes first and keeps its place)
-        const top = model.processOperators.find((po) => po.label === 'stp1')!;
-        expect(model.layout!.elements[top.id]).toEqual({ x: 255, y: 290, width: 150, height: 80 });
-        // ... each process in its own area, side by side.
-        const limits = model.systemLimits.map((s) => model.layout!.systems[s.id]);
-        expect(limits[0].x + limits[0].width).toBeLessThan(limits[1].x);
-        expect(limits[1].x + limits[1].width).toBeLessThan(limits[2].x);
+        // The editor placed everything, so the drawing is taken over: the top
+        // level, and the sub-process as a drawing of its own, where the two
+        // states have a place of their own.
+        const layout = model.layout!;
+        expect(layout.elements['stp1']).toEqual({ x: 255, y: 290, width: 150, height: 80 });
+        const level = layout.levels!['stp1'];
+        expect(level.systems['stp1']).toEqual({ x: 350, y: 50, width: 650, height: 700 });
+        expect(level.elements['stp1_a']).toEqual({ x: 395, y: 310, width: 150, height: 80 });
+        expect(level.elements['inputMaterial']).toEqual({ x: 650, y: 25, width: 50, height: 50 });
+        expect(Object.keys(level.connections)).toHaveLength(4);
+        // A link that reaches out has its ends in two drawings: that level is
+        // arranged anew.
+        expect(layout.levels!['stp1_a']).toBeUndefined();
 
+        // The text holds all of it. (It numbers the connections in its own
+        // order, block by block, so the two are compared as text.)
         const reparsed = svc.parse(source);
         expect(reparsed.model.errors).toEqual([]);
-        expect(reparsed.model.layout).toEqual(model.layout);
+        expect(svc.exportText(source)).toBe(source);
+        expect(reparsed.model.layout!.levels!['stp1'].elements).toEqual(level.elements);
+        expect(Object.keys(reparsed.model.layout!.levels!['stp1'].connections)).toHaveLength(4);
+        // Every level can be drawn.
+        for (const sub of reparsed.model.subProcesses!) {
+            expect(svc.level(reparsed.model, sub.operatorId)!.diagram.elements.length).toBe(4);
+        }
     });
 
     it('reads a sub-process added in the AutomationML Editor to one of our exports', () => {
         // Our dosing module export, in which the FPD plugin decomposed the
         // operator O1: a second process with copies of the nine states O1
         // consumes and produces, and nothing else yet.
-        const { model, source } = importAml(fixture('editor-loose-decomposition.aml'));
-        expect(model.systemLimits.map((s) => s.label)).toEqual(['DosingModule_v01', 'O1']);
+        const { model, source, warnings } = importAml(fixture('editor-loose-decomposition.aml'));
+        expect(warnings).toEqual([]);
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['DosingModule_v01']);
+        expect(model.subProcesses).toEqual([{ operatorId: 'O1' }]);
 
-        // The short names stay the ids; the copies get the sub-process's name.
-        const ids = model.states.map((s) => s.id);
-        expect(ids).toContain('P7');
-        expect(ids.filter((id) => id.endsWith('_O1')).sort()).toEqual(
-            ['I1', 'I2', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'].map((id) => `${id}_O1`),
-        );
+        // The copies are the states of the process; nothing is added for them.
+        expect(model.states).toHaveLength(27);
+        expect(model.states.filter((s) => s.systemId === 'O1')).toEqual([]);
+        expect(model.flows.filter((f) => f.systemId === 'O1')).toEqual([]);
+        expect(source).toMatch(/process_operator O1 "Storing" \{\s*\}/);
 
-        // What O1 consumes goes into the sub-process, what it produces comes back.
-        const between = model.flows
-            .filter((f) => f.sourceRef.endsWith('_O1') || f.targetRef.endsWith('_O1'))
-            .map((f) => `${f.sourceRef}>${f.targetRef}`)
-            .sort();
-        expect(between).toEqual(
-            [
-                'I1>I1_O1',
-                'I2>I2_O1',
-                'P1>P1_O1',
-                'P2>P2_O1',
-                'P3>P3_O1',
-                'P4>P4_O1',
-                'P5_O1>P5',
-                'P6_O1>P6',
-                'P7_O1>P7',
-            ].sort(),
-        );
-
-        // Our process stays where it was drawn; the sub-process, which has a
-        // coordinate space of its own, is put next to it.
-        const [main, sub] = model.systemLimits.map((s) => model.layout!.systems[s.id]);
-        expect(main).toEqual({ x: 17.5, y: 110, width: 602.5, height: 1201 });
-        expect(sub.x).toBeGreaterThan(main.x + main.width);
-        expect(svc.parse(source).model.errors).toEqual([]);
+        // Our process stays where it was drawn; of the sub-process, which is
+        // still empty, the frame is kept.
+        expect(model.layout!.systems['system_1']).toEqual({
+            x: 17.5,
+            y: 110,
+            width: 602.5,
+            height: 1201,
+        });
+        expect(Object.keys(model.layout!.levels!['O1'].elements)).toEqual([]);
+        expect(model.layout!.levels!['O1'].systems['O1']).toBeDefined();
+        const reparsed = svc.parse(source).model;
+        expect(reparsed.errors).toEqual([]);
+        expect(reparsed.subProcesses?.map((sub) => sub.operatorId)).toEqual(['O1']);
+        expect(reparsed.layout).toEqual(model.layout);
     });
 
     it('accepts IDs in braces, aliased class paths and swapped link sides', () => {
@@ -611,11 +674,54 @@ describe('AutomationML import', () => {
 describe('AutomationML: what must not get lost or stuck', () => {
     const wrap = (lines: string[]): string => ['@startfpd', ...lines, '@endfpd'].join('\n');
 
+    /** Lets every sub-process name an operator the document does not have. */
+    const withoutOperator = (aml: string): string => {
+        const processes = all(parseXml(aml), 'InternalElement').filter((ie) =>
+            (ie.attrs['RefBaseSystemUnitPath'] ?? '').endsWith('/FPD_Process'),
+        );
+        let changed = aml;
+        for (const processNode of processes) {
+            const refObj = findChildren(processNode, 'Attribute').find(
+                (a) => a.attrs['Name'] === 'refObj',
+            );
+            const value = refObj ? findChildren(refObj, 'Value')[0]?.text.trim() : '';
+            if (value) {
+                expect(changed).toContain(`<Value>${value}</Value>`);
+                changed = changed
+                    .split(`<Value>${value}</Value>`)
+                    .join('<Value>{00000000-0000-4000-8000-000000000000}</Value>');
+            }
+        }
+        return changed;
+    };
+
+    it('keeps a sub-process without its operator as a system of its own', () => {
+        const { model, source, warnings } = importAml(
+            withoutOperator(fixture('editor-loose-decomposition.aml')),
+        );
+        expect(model.subProcesses ?? []).toEqual([]);
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['DosingModule_v01', 'O1']);
+        expect(warnings.some((w) => w.includes("sub-process(es) ('O1')"))).toBe(true);
+        // The short names stay the ids; the copies get the sub-process's name.
+        const ids = model.states.map((s) => s.id);
+        expect(ids.filter((id) => id.endsWith('_O1')).sort()).toEqual(
+            ['I1', 'I2', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'].map((id) => `${id}_O1`),
+        );
+        // Our process stays where it was drawn; the sub-process, which has a
+        // coordinate space of its own, is put next to it.
+        const [main, sub] = model.systemLimits.map((s) => model.layout!.systems[s.id]);
+        expect(main).toEqual({ x: 17.5, y: 110, width: 602.5, height: 1201 });
+        expect(sub.x).toBeGreaterThan(main.x + main.width);
+        expect(svc.parse(source).model.errors).toEqual([]);
+    });
+
     it('ends on a sub-process whose boundary state has a short name that is no identifier', () => {
         // The copies of the parent's states carry the parent's short names; the
         // id of a copy is built from it whatever it looks like.
+        // (a sub-process whose operator the document does not have: it stays a
+        // system of its own, and so do its copies)
         const shortNameOfCopy = (value: string): string => {
-            const aml = fixture('editor-loose-decomposition.aml');
+            const aml = withoutOperator(fixture('editor-loose-decomposition.aml'));
             // The sub-process stands first in this file.
             const copy = aml.indexOf('<Value>P7</Value>');
             expect(copy).toBeLessThan(aml.lastIndexOf('<Value>P7</Value>'));
@@ -695,9 +801,14 @@ describe('AutomationML: what must not get lost or stuck', () => {
     });
 
     it('hands out the warnings of an import apart from those of the text', () => {
-        const imported = svc.importFile(fixture('editor-decomposition.aml'), 'x.aml');
+        const imported = svc.importFile(
+            fixture('Showcase-A-WaermetauscherMitRegelung.aml'),
+            'x.aml',
+        );
         expect(
-            imported.importWarnings.some((w) => w.startsWith('Decomposition is not supported yet')),
+            imported.importWarnings.some((w) =>
+                w.startsWith('Characteristics are not supported yet'),
+            ),
         ).toBe(true);
         for (const w of imported.importWarnings) expect(imported.model.warnings).toContain(w);
         // Parsing the generated text cannot find them again.
@@ -754,8 +865,9 @@ describe('AutomationML: what must not get lost or stuck', () => {
     });
 
     it('routes a line between two systems anew when one of them was moved', () => {
-        // One of our exports, in which system B then became a sub-process: it is
-        // a diagram of its own and is put next to A, away from the saved line.
+        // One of our exports, in which system B then became a sub-process of an
+        // operator the document does not have: it is a diagram of its own and is
+        // put next to A, away from the saved line.
         const aml = svc.exportAml(CROSS);
         const root = parseXml(aml);
         const processes = all(root, 'InternalElement').filter((ie) =>
@@ -771,7 +883,7 @@ describe('AutomationML: what must not get lost or stuck', () => {
         const empty = aml.indexOf('/>', at);
         const moved =
             aml.slice(0, empty) +
-            `><Value>${operator.attrs['ID']}</Value></Attribute>` +
+            `><Value>${operator.attrs['ID'].replace(/^..../, 'ffff')}</Value></Attribute>` +
             aml.slice(empty + 2);
 
         const untouched = importAml(aml).model;
@@ -780,9 +892,188 @@ describe('AutomationML: what must not get lost or stuck', () => {
         expect(crossIds(untouched).every((id) => untouched.layout!.connections[id])).toBe(true);
 
         const { model, warnings } = importAml(moved);
-        expect(warnings.some((w) => w.startsWith('Decomposition is not supported yet'))).toBe(true);
+        expect(warnings.some((w) => w.includes("sub-process(es) ('B')"))).toBe(true);
         expect(model.layout).toBeDefined();
         expect(crossIds(model).length).toBeGreaterThan(0);
         for (const id of crossIds(model)) expect(model.layout!.connections[id]).toBeUndefined();
+    });
+});
+
+describe('AutomationML: sub-processes', () => {
+    const DECOMPOSED = [
+        '@startfpd',
+        'title "Dosing"',
+        'system "Module" {',
+        '  product P1 "Medium" @boundary-top',
+        '  product P7 "Stored Medium"',
+        '  information I1 "Level"',
+        '  process_operator O1 "Storing" {',
+        '    product Z1 "Filled Tank"',
+        '    process_operator O1a "Filling"',
+        '    process_operator O1b "Holding" {',
+        '      product Z2 "Settled Medium"',
+        '      process_operator O1b1 "Settling"',
+        '      process_operator O1b2 "Releasing"',
+        '      Z1 --> O1b1',
+        '      O1b1 --> Z2',
+        '      Z2 --> O1b2',
+        '      O1b2 --> P7',
+        '    }',
+        '    technical_resource T1 "Tank"',
+        '',
+        '    P1 --> O1a',
+        '    I1 ==> O1a',
+        '    O1a --> Z1',
+        '    Z1 --> O1b',
+        '    O1b --> P7',
+        '    O1a <..> T1',
+        '  }',
+        '  process_operator O2 "Dosing"',
+        '  product P8 "Dosed Medium"',
+        '  P1 --> O1',
+        '  I1 ==> O1',
+        '  O1 --> P7',
+        '  P7 --> O2',
+        '  O2 --> P8',
+        '}',
+        '@endfpd',
+    ].join('\n');
+
+    const attr = (ie: XmlElement, name: string): string => {
+        const a = findChildren(ie, 'Attribute').find((c) => c.attrs['Name'] === name);
+        return (a ? findChildren(a, 'Value')[0]?.text : undefined)?.trim() ?? '';
+    };
+    const cls = (ie: XmlElement): string =>
+        (ie.attrs['RefBaseSystemUnitPath'] ?? '').split('/').pop() ?? '';
+    const shortName = (ie: XmlElement): string => {
+        const ident = findChildren(ie, 'Attribute').find(
+            (c) => c.attrs['Name'] === 'Identification',
+        )!;
+        return attr(ident, 'shortName');
+    };
+
+    it('writes a sub-process as a process that names its operator, with copies of the outer states', () => {
+        const result = svc.buildAml(DECOMPOSED);
+        expect(result.warnings).toEqual([]);
+        const root = parseXml(result.xml);
+
+        // All of it in one hierarchy: the process first, then what details it.
+        const hierarchies = findChildren(root, 'InstanceHierarchy');
+        expect(hierarchies).toHaveLength(1);
+        const processes = findChildren(hierarchies[0], 'InternalElement');
+        expect(processes.map(cls)).toEqual(['FPD_Process', 'FPD_Process', 'FPD_Process']);
+        expect(processes.map((p) => p.attrs['Name'])).toEqual(['Module', 'Storing', 'Holding']);
+        const [top, storing, holding] = processes;
+        const child = (process: XmlElement, name: string): XmlElement =>
+            findChildren(process, 'InternalElement').find((ie) => shortName(ie) === name)!;
+
+        // Operator and sub-process name each other.
+        expect(attr(top, 'refObj')).toBe('');
+        expect(attr(storing, 'refObj')).toBe(child(top, 'O1').attrs['ID']);
+        expect(attr(child(top, 'O1'), 'refProcess')).toBe(storing.attrs['ID']);
+        expect(attr(holding, 'refObj')).toBe(child(storing, 'O1b').attrs['ID']);
+        expect(attr(child(storing, 'O1b'), 'refProcess')).toBe(holding.attrs['ID']);
+        expect(attr(child(top, 'O2'), 'refProcess')).toBe('');
+        expect(attr(child(storing, 'O1a'), 'refProcess')).toBe('');
+
+        // The sub-process holds what is declared in it and the outer states it
+        // uses: copies with an id of their own that name the state they show.
+        const names = (process: XmlElement): string[] =>
+            findChildren(process, 'InternalElement')
+                .filter((ie) => cls(ie) !== 'FPD_SystemLimit')
+                .map(shortName)
+                .sort();
+        expect(names(top)).toEqual(['I1', 'O1', 'O2', 'P1', 'P7', 'P8']);
+        expect(names(storing)).toEqual(['I1', 'O1a', 'O1b', 'P1', 'P7', 'T1', 'Z1']);
+        expect(names(holding)).toEqual(['O1b1', 'O1b2', 'P7', 'Z1', 'Z2']);
+        for (const id of ['P1', 'P7', 'I1']) {
+            expect(child(storing, id).attrs['ID']).not.toBe(child(top, id).attrs['ID']);
+            expect(attr(child(storing, id), 'refObj')).toBe(child(top, id).attrs['ID']);
+            expect(child(storing, id).attrs['Name']).toBe(child(top, id).attrs['Name']);
+        }
+        // One level further in, a copy shows what stands one level out: the
+        // state declared there, or its copy there.
+        expect(attr(child(holding, 'Z1'), 'refObj')).toBe(child(storing, 'Z1').attrs['ID']);
+        expect(attr(child(holding, 'P7'), 'refObj')).toBe(child(storing, 'P7').attrs['ID']);
+        expect(attr(child(storing, 'Z1'), 'refObj')).toBe('');
+        // How a state is placed is said where it is declared only.
+        expect(attr(child(top, 'P1'), 'FPDEditor_Placement')).toBe('boundary-top');
+        expect(attr(child(storing, 'P1'), 'FPDEditor_Placement')).toBe('');
+
+        // Every link stays inside its process, and every id is used once.
+        const ids = all(root, 'InternalElement')
+            .map((ie) => ie.attrs['ID'])
+            .concat(all(root, 'ExternalInterface').map((p) => p.attrs['ID']));
+        expect(new Set(ids).size).toBe(ids.length);
+        for (const process of processes) {
+            const ports = new Set(all(process, 'ExternalInterface').map((p) => p.attrs['ID']));
+            const links = findChildren(process, 'InternalLink');
+            for (const link of links) {
+                expect(ports.has(link.attrs['RefPartnerSideA'])).toBe(true);
+                expect(ports.has(link.attrs['RefPartnerSideB'])).toBe(true);
+            }
+        }
+        expect(processes.map((p) => findChildren(p, 'InternalLink').length)).toEqual([5, 6, 4]);
+
+        // Every level is drawn: a frame and a place for each element.
+        for (const process of processes) {
+            for (const ie of findChildren(process, 'InternalElement')) {
+                const view = findChildren(ie, 'Attribute').find(
+                    (c) => c.attrs['Name'] === 'ViewInformation',
+                )!;
+                expect(Number(attr(view, 'width'))).toBeGreaterThan(0);
+            }
+        }
+    });
+
+    it('brings a decomposed model back as it was', () => {
+        const model = (source: string) => {
+            const m = svc.parse(source).model;
+            expect(m.errors).toEqual([]);
+            return {
+                title: m.title,
+                systems: m.systemLimits.map((s) => s.label),
+                subProcesses: m.subProcesses?.map((s) => s.operatorId).sort(),
+                states: m.states
+                    .map((s) => [s.id, s.label, s.stateType, s.systemId, s.placement])
+                    .sort(),
+                operators: m.processOperators.map((s) => [s.id, s.label, s.systemId]).sort(),
+                resources: m.technicalResources.map((s) => [s.id, s.label, s.systemId]),
+                flows: m.flows
+                    .map((f) => [f.sourceRef, f.flowType, f.targetRef, f.systemId])
+                    .sort(),
+                usages: m.usages.map((u) => [
+                    u.processOperatorRef,
+                    u.technicalResourceRef,
+                    u.systemId,
+                ]),
+            };
+        };
+        const first = svc.importFile(svc.exportAml(DECOMPOSED), 'a.aml');
+        expect(first.importWarnings).toEqual([]);
+        expect(model(first.source)).toEqual(model(DECOMPOSED));
+
+        // The drawing of every level comes back as it was exported ...
+        const original = svc.parse(DECOMPOSED).model;
+        const imported = svc.parse(first.source).model;
+        const boxes = (m: typeof original, level?: string) =>
+            svc
+                .level(m, level)!
+                // (coordinates are written with two decimals)
+                .diagram.elements.map((e) => [
+                    e.id,
+                    ...[e.x, e.y, e.width, e.height].map((n) => Math.round(n * 100) / 100),
+                ])
+                .sort();
+        for (const level of [undefined, 'O1', 'O1b']) {
+            expect(boxes(imported, level)).toEqual(boxes(original, level));
+        }
+        expect(first.source).toMatch(/layout \{[\s\S]*\n  O1 \{[\s\S]*\n    O1b \{/);
+
+        // ... and stays, however often it goes round.
+        const strip = (aml: string): string => aml.replace(/LastWritingDateTime="[^"]*"/, '');
+        const second = svc.importFile(svc.exportAml(first.source), 'b.aml');
+        expect(second.source).toBe(first.source);
+        expect(strip(svc.exportAml(second.source))).toBe(strip(svc.exportAml(first.source)));
     });
 });

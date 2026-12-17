@@ -19,6 +19,8 @@ interface DiagramRendererProps {
     viewport?: Viewport;
     selectedElementId?: string | null;
     onElementClick?: (lineNumber: number) => void;
+    /** Called on a double-click on a process operator that has a sub-process. */
+    onOpenLevel?: (operatorId: string) => void;
     /** Called when the content bounding box changes (e.g. after layout). */
     onContentBounds?: (bounds: DiagramBounds) => void;
     /** Event handlers forwarded to the SVG element for pan/zoom interaction. */
@@ -45,6 +47,8 @@ interface HoveredElementInfo {
     elementId: string;
     elementType: string;
     stateType?: string;
+    /** A process operator with a sub-process that a double-click opens. */
+    decomposed?: boolean;
     /** Position in SVG coordinates. */
     svgX: number;
     svgY: number;
@@ -99,6 +103,7 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
             viewport,
             selectedElementId,
             onElementClick,
+            onOpenLevel,
             onContentBounds,
             onWheel,
             onMouseDown,
@@ -238,6 +243,7 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
                             elementId,
                             elementType,
                             stateType,
+                            decomposed: elementGroup.hasAttribute('data-decomposed'),
                             svgX: svgPos.x,
                             svgY: svgPos.y,
                         });
@@ -253,23 +259,29 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
             setHovered(null);
         }, []);
 
-        /** Handle double-click to jump to source line via event delegation. */
+        /**
+         * Handle double-click via event delegation: jump to the source line, and
+         * open the sub-process of an operator that has one.
+         */
         const handleDoubleClick = useCallback(
             (e: React.MouseEvent<SVGSVGElement>) => {
-                if (!onElementClick) return;
                 const target = e.target as Element;
                 // Check elements first, then connections
                 const elementGroup = target.closest('[data-element-id]');
                 const connectionPath = target.closest('[data-connection-id]');
                 const match = elementGroup ?? connectionPath;
-                if (match) {
-                    const lineNum = match.getAttribute('data-line-number');
-                    if (lineNum) {
-                        onElementClick(Number(lineNum));
-                    }
+                if (!match) return;
+                const lineNum = match.getAttribute('data-line-number');
+                if (lineNum && onElementClick) {
+                    onElementClick(Number(lineNum));
+                }
+                const operatorId = elementGroup?.getAttribute('data-element-id');
+                if (operatorId && elementGroup?.hasAttribute('data-decomposed')) {
+                    setHovered(null);
+                    onOpenLevel?.(operatorId);
                 }
             },
-            [onElementClick],
+            [onElementClick, onOpenLevel],
         );
 
         /** Handle keyboard events for pan (arrow keys) and zoom (+/-). */
@@ -342,7 +354,8 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
         const ttPadding = 8;
         const ttLineHeight = 16;
         const ttWidth = 200;
-        const ttHeight = ttPadding * 2 + ttLineHeight * 2;
+        const ttLines = hovered?.decomposed ? 3 : 2;
+        const ttHeight = ttPadding * 2 + ttLineHeight * ttLines;
         const ttFontSize = 12;
         const ttOffset = 10;
 
@@ -409,6 +422,17 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
                             >
                                 ID: {hovered.elementId}
                             </text>
+                            {hovered.decomposed && (
+                                <text
+                                    x={ttPadding}
+                                    y={ttPadding + ttLineHeight * 3}
+                                    fontSize={ttFontSize}
+                                    fill="#ccc"
+                                    fontFamily="sans-serif"
+                                >
+                                    Double-click to open sub-process
+                                </text>
+                            )}
                         </g>
                     )}
                 </svg>
