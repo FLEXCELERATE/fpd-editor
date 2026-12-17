@@ -12,7 +12,7 @@
 
 Rich syntax highlighting for `.fpd` files with TextMate grammar support:
 
-- **Keywords**: `product`, `energy`, `information`, `process_operator`, `technical_resource`, `system`, `title`, `layout`
+- **Keywords**: `product`, `energy`, `information`, `process_operator`, `technical_resource`, `system`, `title`, `layout`, `characteristic`
 - **Operators**: `-->` (flow), `-.->` (alternative flow), `==>` (parallel flow), `<..>` (usage)
 - **Annotations**: `@boundary`, `@boundary-top/-bottom/-left/-right`, `@internal`
 - **Block delimiters**: `@startfpd`, `@endfpd`
@@ -229,6 +229,23 @@ Use `//` for single-line comments:
 // This is a comment
 product P1 "Water"  // Inline comment
 ```
+
+### Characteristics
+
+A characteristic describes a state, a process operator or a technical resource. It is a statement of its own that names the element:
+
+```fpd
+characteristic P2 "Temperature" = 80 "°C"
+characteristic O1 "Heating rate" = 5 "K/min" {
+  short "HeatRate"
+  determination "Specification"
+  representivity "Setpoint"
+  limit "operating range" from 0 to 10
+  actual 4.8 "K/min"
+}
+```
+
+A value is a number or a quoted text. The block is optional; it also takes `version`, `revision`, `view`, `model` and `regulation`. Characteristics are not drawn; AutomationML export and import carry them.
 
 ### Layout Block
 

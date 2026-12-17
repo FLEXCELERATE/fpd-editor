@@ -44,6 +44,13 @@ const OTHER_KEYWORDS: ReadonlySet<string> = new Set(['title', 'system']);
 /** The word that opens the `layout { … }` block. */
 export const LAYOUT_WORD = 'layout';
 
+/**
+ * The word that starts a `characteristic <element> "<name>" …` statement. Like
+ * `layout` it is no keyword: it counts only as the first word of a statement
+ * followed by an element id and a string.
+ */
+export const CHARACTERISTIC_WORD = 'characteristic';
+
 /** All keywords */
 export const KEYWORDS: ReadonlySet<string> = new Set([...ELEMENT_KEYWORDS, ...OTHER_KEYWORDS]);
 

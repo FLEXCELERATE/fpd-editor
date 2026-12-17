@@ -98,6 +98,25 @@ system "Module" {
 - Each level is its own diagram. `render` draws the top level as SVG and all levels as PDF pages; `--level O1` draws the sub-process of `O1`. AutomationML holds all levels, VDI 3682 XML the top level only (the CLI says so).
 - In a `layout` block a sub-process has its own section `O1 { … }`; the rule above applies there as well (don't write it yourself, keep it in step when you rename or delete).
 
+## Characteristics
+
+```fpd
+characteristic P2 "Temperature" = 80 "°C"
+characteristic O1 "Heating rate" = 5 "K/min" {
+  short "HeatRate"
+  determination "Specification"
+  representivity "Setpoint"
+  limit "operating range" from 0 to 10
+  actual 4.8 "K/min"
+}
+```
+
+- `characteristic <element id> "<name>"`, then optionally `= <setpoint> "<unit>"`. A value is a number (`80`, `-2.5`) or a quoted text (`"automatic"`, `"1e-7"`); the unit is always quoted.
+- Works for states, process operators and technical resources. Write it on the level where the element is declared, after the declarations. One statement per characteristic; an element can have several.
+- The block is optional. Fields, each on its own line: `short`, `version`, `revision`, `determination`, `representivity`, `limit ["<type>"] [from <n>] [to <n>]` (repeatable), `actual <value> ["<unit>"]` (repeatable), `view`, `model`, `regulation`. The opening `{` stands on the line of the statement.
+- Only add characteristics the user gave or asked for; do not invent values. They are not drawn in the diagram and do not count as a connection: an element still needs a flow or usage.
+- No double quotes inside a text. AutomationML holds characteristics; VDI 3682 XML does not.
+
 ## VDI 3682 rules (the validator enforces them)
 
 - Flows only connect a state with a process operator — never state→state or operator→operator inside a system, never to a technical resource.

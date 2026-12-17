@@ -30,6 +30,7 @@ export class FpdDiagnosticsProvider {
         let inFpdBlock = false;
         let inLayoutBlock = false;
         let layoutDepth = 0;
+        let inCharacteristicBlock = false;
         let hasStartFpd = false;
         let systemDepth = 0;
         let currentSystemId: string | null = null;
@@ -110,6 +111,20 @@ export class FpdDiagnosticsProvider {
             }
             if (/^layout\s*\{$/.test(line)) {
                 inLayoutBlock = true;
+                continue;
+            }
+
+            // Characteristic: one statement, with its seldom used fields in a
+            // block of its own. The parser checks it; nothing in it is an
+            // element or a connection.
+            if (inCharacteristicBlock) {
+                if (line === '}') {
+                    inCharacteristicBlock = false;
+                }
+                continue;
+            }
+            if (/^characteristic\s+\w+\s+"/.test(line)) {
+                inCharacteristicBlock = line.endsWith('{');
                 continue;
             }
 

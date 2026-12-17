@@ -407,6 +407,7 @@ describe('AutomationML round trip', () => {
         'manufacturing-line.fpd',
         'dosing-module-decomposed.fpd',
         'dosing-module-three-levels.fpd',
+        'heating-characteristics.fpd',
     ]) {
         it(`keeps ${name} through fpd -> aml -> fpd`, () => {
             const source = example(name);
@@ -525,9 +526,9 @@ describe('AutomationML import', () => {
         expect(warnings).toContain(
             '2 link(s) to elements outside the process description were not imported',
         );
-        expect(warnings.some((w) => w.startsWith('Characteristics are not supported yet'))).toBe(
-            true,
-        );
+        // Characteristics come along: six in this file, at four operators and two states.
+        expect(model.characteristics).toHaveLength(6);
+        expect(warnings.some((w) => /characteristic/i.test(w))).toBe(false);
     });
 
     it('reads a decomposed model drawn in the AutomationML Editor, with its layout', () => {
@@ -805,11 +806,9 @@ describe('AutomationML: what must not get lost or stuck', () => {
             fixture('Showcase-A-WaermetauscherMitRegelung.aml'),
             'x.aml',
         );
-        expect(
-            imported.importWarnings.some((w) =>
-                w.startsWith('Characteristics are not supported yet'),
-            ),
-        ).toBe(true);
+        expect(imported.importWarnings).toEqual([
+            '2 link(s) to elements outside the process description were not imported',
+        ]);
         for (const w of imported.importWarnings) expect(imported.model.warnings).toContain(w);
         // Parsing the generated text cannot find them again.
         const reparsed = svc.parse(imported.source).model.warnings;

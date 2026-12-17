@@ -7,16 +7,24 @@
  * exporter writes around elements that stand outside every system, and except
  * a process that details a process operator: that one becomes the block of its
  * operator. The states such a sub-process shares with the outer level stand in
- * it as copies; they are led back to the state they are a view of. What the FPD
- * text cannot hold yet is reported as a warning instead of being dropped
- * silently: characteristics.
+ * it as copies; they are led back to the state they are a view of. What could
+ * not be taken over is reported as a warning instead of being dropped silently.
  *
  * Class paths are matched by their class name only, so files that embed the
  * library and files that reference it through an alias read the same. IDs are
  * compared without braces and case, since tools differ in how they write them.
  */
 
-import type { Bounds, FlowType, LayoutPoint, StatePlacement, StateType } from '../models/fpdModel';
+import type {
+    Bounds,
+    Characteristic,
+    CharacteristicValue,
+    FlowType,
+    LayoutPoint,
+    StatePlacement,
+    StateType,
+    ValidityLimit,
+} from '../models/fpdModel';
 import { createModelLayout } from '../models/fpdModel';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { exportText } from '../export/textExporter';
@@ -166,6 +174,89 @@ function handsBack(
 
 function cleanLabel(text: string): string {
     return text.replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+}
+
+/**
+ * The characteristics in the `Characteristics` container of an element. One
+ * that says nothing at all (a template left empty) is skipped.
+ */
+function characteristicsOf(ie: XmlElement, elementRef: string): Characteristic[] {
+    const text = (parent: XmlElement | undefined, name: string): string | undefined =>
+        cleanLabel(valueOf(attributeOf(parent, name))) || undefined;
+    const valueOfNode = (node: XmlElement): CharacteristicValue | undefined => {
+        const value = text(node, 'value');
+        const unit = text(node, 'unit');
+        return value === undefined && unit === undefined
+            ? undefined
+            : { value: value ?? '', ...(unit !== undefined ? { unit } : {}) };
+    };
+    const named = (parent: XmlElement | undefined, name: string): XmlElement[] =>
+        (parent?.children ?? []).filter(
+            (c) => c.tag === 'Attribute' && (c.attrs['Name'] ?? '').startsWith(name),
+        );
+
+    const out: Characteristic[] = [];
+    for (const node of named(attributeOf(ie, 'Characteristics'), '')) {
+        const category = attributeOf(node, 'Category');
+        const descriptive = attributeOf(node, 'DescriptiveElement');
+        const relational = attributeOf(node, 'RelationalElement');
+        const version = text(category, 'versionNumber');
+        const revision = text(category, 'revisionNumber');
+        const setpointNode = attributeOf(descriptive, 'setpointValue');
+        const limits: ValidityLimit[] = [];
+        for (const l of named(attributeOf(descriptive, 'validityLimits'), 'validityLimit')) {
+            const limit: ValidityLimit = {
+                limitType: text(l, 'limitType'),
+                from: numberOf(attributeOf(l, 'from')),
+                to: numberOf(attributeOf(l, 'to')),
+            };
+            if (Object.values(limit).some((v) => v !== undefined)) limits.push(limit);
+        }
+        const actuals = named(attributeOf(descriptive, 'actualValues'), 'actualValue')
+            .map(valueOfNode)
+            .filter((v): v is CharacteristicValue => v !== undefined);
+        const c: Characteristic = {
+            elementRef,
+            // The id of the characteristic is written anew on export, like the
+            // ids of the elements; the defaults of version and revision likewise.
+            category: {
+                uniqueIdent: '',
+                longName: text(category, 'longName') ?? '',
+                shortName: text(category, 'shortName'),
+                versionNumber: version === '1.0' ? undefined : version,
+                revisionNumber: revision === '0' ? undefined : revision,
+            },
+            valueDeterminationProcess: text(descriptive, 'valueDeterminationProcess'),
+            representivity: text(descriptive, 'representivity'),
+            setpoint: setpointNode ? valueOfNode(setpointNode) : undefined,
+            validityLimits: limits.length > 0 ? limits : undefined,
+            actualValues: actuals.length > 0 ? actuals : undefined,
+            view: text(relational, 'view'),
+            model: text(relational, 'model'),
+            regulations: text(relational, 'regulationsForRelationalGeneration'),
+        };
+        const says = [
+            c.category.longName,
+            c.category.shortName,
+            c.valueDeterminationProcess,
+            c.representivity,
+            c.setpoint,
+            c.validityLimits,
+            c.actualValues,
+            c.view,
+            c.model,
+            c.regulations,
+        ];
+        if (says.some((v) => v !== undefined && v !== '')) out.push(c);
+    }
+    return out;
+}
+
+/** Two lists of characteristics that say the same, whatever element they name. */
+function sameCharacteristics(a: Characteristic[], b: Characteristic[]): boolean {
+    const plain = (list: Characteristic[]): string =>
+        JSON.stringify(list.map((c) => ({ ...c, elementRef: '' })));
+    return plain(a) === plain(b);
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +508,8 @@ export function importAml(content: string): {
     const processes: ImportedProcess[] = [];
     const elementByAmlId = new Map<string, ImportedElement>();
     const portById = new Map<string, ImportedPort>();
-    let withCharacteristics = 0;
+    const characteristicsByElement = new Map<string, Characteristic[]>();
+    let differingCopies = 0;
     const subProcessNames: string[] = [];
 
     const readPorts = (ie: XmlElement, element: ImportedElement): void => {
@@ -512,6 +604,15 @@ export function importAml(content: string): {
                     elementByAmlId.set(copy.amlId, copy);
                 }
                 readPorts(ie, copy);
+                // A copy may repeat the characteristics of its state. Where it
+                // says something else, that is lost: the state is one object.
+                const onCopy = characteristicsOf(ie, original.id);
+                if (
+                    onCopy.length > 0 &&
+                    !sameCharacteristics(onCopy, characteristicsByElement.get(original.id) ?? [])
+                ) {
+                    differingCopies++;
+                }
                 continue;
             }
 
@@ -594,9 +695,10 @@ export function importAml(content: string): {
                 elementByAmlId.set(element.amlId, element);
             }
 
-            const characteristics = attributeOf(ie, 'Characteristics');
-            if (characteristics?.children.some((c) => c.tag === 'Attribute')) {
-                withCharacteristics++;
+            const characteristics = characteristicsOf(ie, id);
+            if (characteristics.length > 0) {
+                characteristicsByElement.set(id, characteristics);
+                (model.characteristics ??= []).push(...characteristics);
             }
 
             readPorts(ie, element);
@@ -910,10 +1012,10 @@ export function importAml(content: string): {
                 `document, or already has a sub-process`,
         );
     }
-    if (withCharacteristics > 0) {
+    if (differingCopies > 0) {
         warnings.push(
-            `Characteristics are not supported yet: those of ${withCharacteristics} element(s) ` +
-                `were not imported`,
+            `${differingCopies} state(s) carry other characteristics in a sub-process than on ` +
+                `the level they come from: those of the sub-process were not imported`,
         );
     }
     if (foreignLinks > 0) {

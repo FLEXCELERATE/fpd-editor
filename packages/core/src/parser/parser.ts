@@ -2,6 +2,8 @@
 
 import {
     Bounds,
+    Characteristic,
+    CharacteristicValue,
     createModelLayout,
     Flow,
     FlowType,
@@ -14,11 +16,12 @@ import {
     SystemLimit,
     TechnicalResource,
     Usage,
+    ValidityLimit,
 } from '../models/fpdModel';
 import { STATE_TYPE_MAP as STATE_KEYWORD_MAP } from '../models/constants';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { Lexer, Token } from './lexer';
-import { ELEMENT_KEYWORDS, LAYOUT_WORD, TokenType } from './syntax';
+import { CHARACTERISTIC_WORD, ELEMENT_KEYWORDS, LAYOUT_WORD, TokenType } from './syntax';
 
 export class ParseError extends Error {
     line: number;
@@ -105,6 +108,7 @@ export class FpdParser {
             this.model.errors.push('Missing @endfpd delimiter');
         }
 
+        this.resolveCharacteristics();
         this.resolveLayout();
 
         return this.model;
@@ -142,6 +146,12 @@ export class FpdParser {
                 this.tokens[this.pos + 1]?.type === TokenType.LBRACE
             ) {
                 this.parseLayoutBlock();
+            } else if (
+                token.value === CHARACTERISTIC_WORD &&
+                this.tokens[this.pos + 1]?.type === TokenType.IDENTIFIER &&
+                this.tokens[this.pos + 2]?.type === TokenType.STRING
+            ) {
+                this.parseCharacteristic();
             } else {
                 this.parseConnection();
             }
@@ -231,6 +241,170 @@ export class FpdParser {
         // Restore the enclosing system id (null at top level) so elements
         // following a nested block still belong to the outer system.
         this.currentSystemId = outerSystemId;
+    }
+
+    // -- Characteristics --
+
+    /**
+     * `characteristic <element> "<name>" [= <setpoint> ["<unit>"]] [{ … }]`
+     *
+     *     characteristic P1 "Temperature" = 20 "°C"
+     *     characteristic O1 "Heating rate" = 5 "K/min" {
+     *       short "HeatRate"
+     *       version "1.0"  revision "0"
+     *       determination "Specification"
+     *       representivity "Setpoint"
+     *       limit "operating range" from 0 to 10
+     *       actual 4.8 "K/min"
+     *       view "…"  model "…"  regulation "…"
+     *     }
+     *
+     * A value is a number or a string. The `=` is for the reader only. The
+     * element may be declared anywhere in the document; it is looked up once
+     * everything is read.
+     */
+    private parseCharacteristic(): void {
+        const line = this.advance().line; // consume 'characteristic'
+        const elementRef = this.advance().value;
+        const characteristic: Characteristic = {
+            elementRef,
+            category: { uniqueIdent: '', longName: this.advance().value },
+            lineNumber: line,
+        };
+        const setpoint = this.readValue();
+        if (setpoint && (setpoint.value !== '' || setpoint.unit !== undefined)) {
+            characteristic.setpoint = setpoint;
+        }
+        if (this.check(TokenType.LBRACE)) {
+            this.advance();
+            this.skipTrivial();
+            while (
+                !this.check(TokenType.RBRACE) &&
+                !this.check(TokenType.EOF) &&
+                !this.check(TokenType.END_FPD)
+            ) {
+                this.parseCharacteristicField(characteristic);
+                this.skipTrivial();
+            }
+            if (this.check(TokenType.RBRACE)) {
+                this.advance();
+            } else {
+                this.model.errors.push(`Line ${line}: Missing '}' for characteristic`);
+            }
+        }
+        (this.model.characteristics ??= []).push(characteristic);
+    }
+
+    /** A value and its unit: `20 "°C"`, `"open"`, `4.8`. Undefined when none follows. */
+    private readValue(): CharacteristicValue | undefined {
+        if (!this.check(TokenType.NUMBER) && !this.check(TokenType.STRING)) {
+            return undefined;
+        }
+        const value: CharacteristicValue = { value: this.advance().value };
+        if (this.check(TokenType.STRING)) {
+            value.unit = this.advance().value;
+        }
+        return value;
+    }
+
+    private parseCharacteristicField(characteristic: Characteristic): void {
+        const token = this.current();
+        if (token.type !== TokenType.IDENTIFIER) {
+            this.model.errors.push(`Line ${token.line}: Expected a field of the characteristic`);
+            this.skipLine();
+            return;
+        }
+        this.advance();
+        const text = (): string | undefined => {
+            if (this.check(TokenType.STRING) || this.check(TokenType.NUMBER)) {
+                return this.advance().value;
+            }
+            this.model.errors.push(`Line ${token.line}: Expected a value after '${token.value}'`);
+            return undefined;
+        };
+        switch (token.value) {
+            case 'short':
+                characteristic.category.shortName = text();
+                break;
+            case 'version':
+                characteristic.category.versionNumber = text();
+                break;
+            case 'revision':
+                characteristic.category.revisionNumber = text();
+                break;
+            case 'determination':
+                characteristic.valueDeterminationProcess = text();
+                break;
+            case 'representivity':
+                characteristic.representivity = text();
+                break;
+            case 'view':
+                characteristic.view = text();
+                break;
+            case 'model':
+                characteristic.model = text();
+                break;
+            case 'regulation':
+                characteristic.regulations = text();
+                break;
+            case 'actual': {
+                const value = this.readValue();
+                if (value) {
+                    (characteristic.actualValues ??= []).push(value);
+                } else {
+                    this.model.errors.push(`Line ${token.line}: Expected a value after 'actual'`);
+                }
+                break;
+            }
+            case 'limit': {
+                const limit: ValidityLimit = {};
+                if (this.check(TokenType.STRING)) {
+                    limit.limitType = this.advance().value;
+                }
+                for (const side of ['from', 'to'] as const) {
+                    const word = this.current();
+                    if (word.type !== TokenType.IDENTIFIER || word.value !== side) continue;
+                    this.advance();
+                    const n =
+                        this.check(TokenType.NUMBER) || this.check(TokenType.STRING)
+                            ? Number(this.advance().value)
+                            : NaN;
+                    if (Number.isFinite(n)) {
+                        limit[side] = n;
+                    } else {
+                        this.model.errors.push(
+                            `Line ${token.line}: Expected a number after '${side}'`,
+                        );
+                        this.skipLine();
+                    }
+                }
+                (characteristic.validityLimits ??= []).push(limit);
+                break;
+            }
+            default:
+                this.model.errors.push(
+                    `Line ${token.line}: Unknown field '${token.value}' in a characteristic`,
+                );
+                this.skipLine();
+        }
+    }
+
+    /** Drop the characteristics whose element does not exist, with an error each. */
+    private resolveCharacteristics(): void {
+        const all = this.model.characteristics;
+        if (!all) {
+            return;
+        }
+        const known = all.filter((c) => {
+            if (this.elementIds.has(c.elementRef)) {
+                return true;
+            }
+            this.model.errors.push(
+                `Line ${c.lineNumber}: Element '${c.elementRef}' of the characteristic is not defined`,
+            );
+            return false;
+        });
+        this.model.characteristics = known.length > 0 ? known : undefined;
     }
 
     // -- Layout block --
