@@ -5,26 +5,29 @@ import {
     Characteristic,
     CharacteristicValue,
     ModelLayout,
-    StateType,
+    STATE_TYPES,
     createModelLayout,
 } from '../models/fpdModel';
 import { ProcessModel } from '../models/processModel';
 import { subProcessIds } from '../models/levels';
+import {
+    FLOW_OPERATORS,
+    PROCESS_OPERATOR_KEYWORD,
+    STATE_KEYWORDS,
+    TECHNICAL_RESOURCE_KEYWORD,
+    USAGE_OPERATOR,
+} from '../parser/syntax';
 
-const FLOW_TYPE_OPERATORS: Record<string, string> = {
-    flow: '-->',
-    alternativeFlow: '-.->',
-    parallelFlow: '==>',
-};
-
-const STATE_TYPE_KEYWORDS: Record<string, string> = {
-    product: 'product',
-    energy: 'energy',
-    information: 'information',
-};
-
+/**
+ * A label as it stands between quotes: `\\` and `\"` are what the lexer reads
+ * back as a backslash and a quote. A label ends with its line, so line breaks
+ * become spaces.
+ */
 function escapeLabel(label: string): string {
-    return label.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return label
+        .replace(/\s*[\r\n]+\s*/g, ' ')
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"');
 }
 
 function exportStateLine(
@@ -48,9 +51,8 @@ function exportDeclarations(
     const lines: string[] = [];
 
     // States grouped by type
-    const stateTypes: StateType[] = ['product', 'energy', 'information'];
-    for (const stateType of stateTypes) {
-        const keyword = STATE_TYPE_KEYWORDS[stateType];
+    for (const stateType of STATE_TYPES) {
+        const keyword = STATE_KEYWORDS[stateType];
         for (const state of model.states) {
             if (state.stateType === stateType && state.systemId === systemId) {
                 lines.push(indent + exportStateLine(state, keyword));
@@ -63,7 +65,7 @@ function exportDeclarations(
     for (const po of model.processOperators) {
         if (po.systemId === systemId) {
             const label = po.label || po.id;
-            const line = `${indent}process_operator ${po.id} "${escapeLabel(label)}"`;
+            const line = `${indent}${PROCESS_OPERATOR_KEYWORD} ${po.id} "${escapeLabel(label)}"`;
             if (decomposed.has(po.id)) {
                 lines.push(
                     `${line} {`,
@@ -80,7 +82,7 @@ function exportDeclarations(
     for (const tr of model.technicalResources) {
         if (tr.systemId === systemId) {
             const label = tr.label || tr.id;
-            lines.push(`${indent}technical_resource ${tr.id} "${escapeLabel(label)}"`);
+            lines.push(`${indent}${TECHNICAL_RESOURCE_KEYWORD} ${tr.id} "${escapeLabel(label)}"`);
         }
     }
 
@@ -98,8 +100,7 @@ function exportConnections(
     // Flows
     for (const flow of model.flows) {
         if (flow.systemId === systemId) {
-            const flowType = flow.flowType || 'flow';
-            const operator = FLOW_TYPE_OPERATORS[flowType] || '-->';
+            const operator = FLOW_OPERATORS[flow.flowType] ?? FLOW_OPERATORS.flow;
             lines.push(`${indent}${flow.sourceRef} ${operator} ${flow.targetRef}`);
         }
     }
@@ -107,16 +108,18 @@ function exportConnections(
     // Usages
     for (const usage of model.usages) {
         if (usage.systemId === systemId) {
-            lines.push(`${indent}${usage.processOperatorRef} <..> ${usage.technicalResourceRef}`);
+            lines.push(
+                `${indent}${usage.processOperatorRef} ${USAGE_OPERATOR} ${usage.technicalResourceRef}`,
+            );
         }
     }
 
     return lines;
 }
 
-/** A string of a characteristic: one line, no double quotes (the lexer has no escape). */
+/** A string of a characteristic: one line, between quotes. */
 function quoted(text: string): string {
-    return `"${text.replace(/\s+/g, ' ').replace(/"/g, "'").trim()}"`;
+    return `"${escapeLabel(text.replace(/\s+/g, ' ').trim())}"`;
 }
 
 /** Bare where the lexer reads it back as the same text, quoted otherwise. */
@@ -239,10 +242,9 @@ function exportLayout(model: ProcessModel): string[] {
     // In the order the declarations are written: states by type, then process
     // operators, then technical resources. Re-reading the text gives that order.
     const elements = [
-        ...(['product', 'energy', 'information'] as StateType[]).flatMap((stateType) =>
+        ...STATE_TYPES.flatMap((stateType) =>
             model.states.filter((s) => s.stateType === stateType),
         ),
-        ...model.states.filter((s) => !['product', 'energy', 'information'].includes(s.stateType)),
         ...model.processOperators,
         ...model.technicalResources,
     ];
@@ -263,7 +265,7 @@ function exportLayout(model: ProcessModel): string[] {
         const out: string[] = [];
         for (const flow of model.flows) {
             if (flow.systemId !== systemId) continue;
-            const operator = FLOW_TYPE_OPERATORS[flow.flowType || 'flow'] || '-->';
+            const operator = FLOW_OPERATORS[flow.flowType] ?? FLOW_OPERATORS.flow;
             const text = `${flow.sourceRef} ${operator} ${flow.targetRef}`;
             const c = count(text);
             const p = path(part, flow.id);
@@ -273,7 +275,7 @@ function exportLayout(model: ProcessModel): string[] {
         }
         for (const usage of model.usages) {
             if (usage.systemId !== systemId) continue;
-            const text = `${usage.processOperatorRef} <..> ${usage.technicalResourceRef}`;
+            const text = `${usage.processOperatorRef} ${USAGE_OPERATOR} ${usage.technicalResourceRef}`;
             const c = count(text);
             const p = path(part, usage.id);
             if (p !== undefined) {
@@ -345,14 +347,8 @@ export function exportText(model: ProcessModel): string {
     lines.push('');
 
     if (model.systemLimits.length > 0) {
-        // Multi-system export: wrap elements in system blocks.
-        //
-        // Elements that belong to no system are written at the top level. They
-        // used to be dropped here — only cross-system *flows* were emitted — so
-        // exporting a document whose states sit outside a system block silently
-        // destroyed it: the declarations vanished, and re-reading the file then
-        // dropped the flows that referenced them too. Declarations come first so
-        // the system blocks below can refer to them.
+        // Elements that belong to no system are written at the top level, in
+        // front of the system blocks, so that those can refer to them.
         const looseDeclarations = exportDeclarations(model, undefined, '');
         if (looseDeclarations.length > 0) {
             lines.push(...looseDeclarations);

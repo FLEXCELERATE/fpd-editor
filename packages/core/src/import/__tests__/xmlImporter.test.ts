@@ -282,11 +282,13 @@ describe('importXml entity decoding', () => {
             '</project>',
         ].join('\n');
 
+        // The decoded text content matches the decoded attribute-derived id.
+        // `a&b` is no id FPD text can hold, so both become `a_b`.
         const result = importXml(xml);
-        expect(result.model.states[0].id).toBe('a&b');
+        expect(result.model.states[0].id).toBe('a_b');
+        expect(result.model.states[0].label).toBe('A & B');
         expect(result.model.flows).toHaveLength(1);
-        // The decoded text content matches the decoded attribute-derived id
-        expect(result.model.flows[0].sourceRef).toBe('a&b');
+        expect(result.model.flows[0].sourceRef).toBe('a_b');
         expect(result.model.flows[0].targetRef).toBe('po1');
     });
 });

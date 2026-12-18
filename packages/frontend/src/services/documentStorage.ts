@@ -1,44 +1,29 @@
 /**
- * Document persistence and shareable links.
- *
- * Priority on load: a `#fpd=` share link in the URL wins over the last
- * locally-saved document, which wins over the bundled default example.
- * The share link encodes the full FPD source, lz-compressed, in the URL
- * fragment — nothing is sent to a server.
+ * The document is kept in the browser's local storage, so a reload does not
+ * lose work. Nothing is sent anywhere.
  */
 
-import { decompressFromEncodedURIComponent } from 'lz-string';
-
 const STORAGE_KEY = 'fpd-editor.document';
-const HASH_PREFIX = '#fpd=';
 
-/** Resolve the source the editor should start with. */
+/** The text the editor starts with: the saved document, or `defaultSource`. */
 export function loadInitialSource(defaultSource: string): string {
-    const hash = window.location.hash;
-    if (hash.startsWith(HASH_PREFIX)) {
-        const source = decompressFromEncodedURIComponent(hash.slice(HASH_PREFIX.length));
-        if (source && source.trim()) {
-            return source;
-        }
-    }
-
     try {
         const stored = window.localStorage.getItem(STORAGE_KEY);
         if (stored !== null && stored.trim()) {
             return stored;
         }
     } catch {
-        // localStorage unavailable (private mode, storage policy) — fall through.
+        // Storage can be unavailable (private mode, storage policy).
     }
 
     return defaultSource;
 }
 
-/** Persist the current document locally. Failures (quota, private mode) are ignored. */
+/** Save the document. Failures (quota, private mode) are ignored. */
 export function saveSource(source: string): void {
     try {
         window.localStorage.setItem(STORAGE_KEY, source);
     } catch {
-        // Best-effort only.
+        // Saving is best effort.
     }
 }

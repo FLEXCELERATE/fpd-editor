@@ -21,14 +21,32 @@ export type {
 } from './models/fpdModel';
 export { createModelLayout } from './models/fpdModel';
 
+export type { Diagnostic, DiagnosticSeverity } from './models/diagnostic';
+export { errorsOf, formatDiagnostic, hasErrors, warningsOf } from './models/diagnostic';
+
 export type { ProcessModel } from './models/processModel';
 export { createProcessModel } from './models/processModel';
 
+// The language
+export {
+    CHARACTERISTIC_WORD,
+    CONNECTION_OPERATORS,
+    ELEMENT_KEYWORDS,
+    END_DELIMITER,
+    FLOW_OPERATORS,
+    KEYWORDS,
+    LAYOUT_WORD,
+    PLACEMENT_ANNOTATIONS,
+    PROCESS_OPERATOR_KEYWORD,
+    START_DELIMITER,
+    STATE_KEYWORDS,
+    TECHNICAL_RESOURCE_KEYWORD,
+    USAGE_OPERATOR,
+    isElementId,
+} from './parser/syntax';
+
 // Parser
-export { TokenType } from './parser/syntax';
-export type { Token } from './parser/lexer';
-export { Lexer, LexerError } from './parser/lexer';
-export { FpdParser, ParseError } from './parser/parser';
+export { FpdParser } from './parser/parser';
 export {
     validateConnections,
     validateConnectivity,

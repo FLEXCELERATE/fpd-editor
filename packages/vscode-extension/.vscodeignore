@@ -3,11 +3,10 @@
 # Source files
 src/**
 tsconfig.json
-.eslintrc.json
 
 # Build and test
 out/**
-.vscode-test/**
+coverage/**
 .turbo/**
 vitest.config.ts
 *.vsix
@@ -18,9 +17,7 @@ vitest.config.ts
 .gitattributes
 
 # Documentation (keep README.md, CHANGELOG.md, LICENSE, THIRD-PARTY-LICENSES)
-.github/**
 PACKAGING.md
-VERIFICATION.md
 
 # Test files
 *.fpd
@@ -28,9 +25,6 @@ VERIFICATION.md
 # Dependencies
 node_modules/**
 **/node_modules/**
-
-# Build and packaging scripts
-package.sh
 
 # Misc
 .DS_Store

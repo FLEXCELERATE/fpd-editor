@@ -1,3 +1,4 @@
+import { errorsOf } from '../diagnostic';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -52,7 +53,7 @@ O1 <..> T1
 describe('characteristics in the FPD text', () => {
     it('reads the short and the long form', () => {
         const model = new FpdParser(SOURCE).parse();
-        expect(model.errors).toEqual([]);
+        expect(errorsOf(model)).toEqual([]);
         expect(model.characteristics).toEqual([
             {
                 elementRef: 'P2',
@@ -122,7 +123,7 @@ describe('characteristics in the FPD text', () => {
             '@startfpd\nproduct characteristic "A"\nprocess_operator O1 "B"\n' +
                 'characteristic --> O1\ncharacteristic characteristic "Colour" = "red"\n@endfpd',
         ).parse();
-        expect(model.errors).toEqual([]);
+        expect(errorsOf(model)).toEqual([]);
         expect(model.flows).toHaveLength(1);
         expect(model.characteristics).toHaveLength(1);
     });
@@ -134,7 +135,7 @@ describe('characteristics in the FPD text', () => {
                 '    characteristic P1 "Mass" = 2 "kg"\n    P1 --> O1a\n    O1a --> P2\n  }\n' +
                 '  P1 --> O1\n  O1 --> P2\n}\n@endfpd',
         ).parse();
-        expect(model.errors).toEqual([]);
+        expect(errorsOf(model)).toEqual([]);
         expect(model.characteristics!.map((c) => c.elementRef)).toEqual(['O1a', 'P1']);
         // Each one is written on the level its element is declared on.
         const text = exportText(model);
@@ -148,7 +149,7 @@ describe('characteristics in the FPD text', () => {
             '@startfpd\nproduct P1 "A"\ncharacteristic P9 "T" = 1\n' +
                 'characteristic P1 "T" = 1 {\n  colour "red"\n  limit from x\n}\n@endfpd',
         ).parse();
-        expect(model.errors).toEqual([
+        expect(errorsOf(model)).toEqual([
             "Line 5: Unknown field 'colour' in a characteristic",
             "Line 6: Expected a number after 'from'",
             "Line 3: Element 'P9' of the characteristic is not defined",
@@ -238,7 +239,7 @@ describe('characteristics in AutomationML', () => {
             const { model, source, warnings } = importAml(fixture(name));
             expect(model.characteristics, name).toHaveLength(count);
             expect(warnings.some((w) => /characteristic/i.test(w))).toBe(false);
-            expect(new FpdParser(source).parse().errors).toEqual([]);
+            expect(errorsOf(new FpdParser(source).parse())).toEqual([]);
             for (const c of model.characteristics!) {
                 expect(c.category.longName, name).not.toBe('');
                 expect(c.setpoint?.value, name).not.toBe('');

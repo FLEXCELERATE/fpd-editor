@@ -1,3 +1,4 @@
+import { errorsOf } from '../../models/diagnostic';
 import { describe, it, expect } from 'vitest';
 import { exportText } from '../textExporter';
 import { FpdParser } from '../../parser/parser';
@@ -192,7 +193,7 @@ describe('exportText', () => {
 
         // Re-parse the exported text
         const reparsed = new FpdParser(text).parse();
-        expect(reparsed.errors).toHaveLength(0);
+        expect(errorsOf(reparsed)).toHaveLength(0);
         expect(reparsed.title).toBe('Round Trip');
         expect(reparsed.processOperators).toHaveLength(1);
     });

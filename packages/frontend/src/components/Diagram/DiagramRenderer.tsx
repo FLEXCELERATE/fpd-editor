@@ -1,15 +1,14 @@
-/** DiagramRenderer — Displays backend-rendered SVG with pan/zoom and hover tooltips.
+/**
+ * Shows the SVG that the core renders, with pan, zoom and hover tooltips.
  *
- * Receives raw SVG markup from the backend, injects it into the DOM
- * using DOMParser (to preserve SVG namespace), and applies viewBox
- * manipulation for pan/zoom interaction.
- *
- * Uses event delegation on data-* attributes for hover tooltips.
+ * The SVG text is parsed with DOMParser (which keeps the SVG namespace) and
+ * its nodes are put into the page; pan and zoom change the viewBox. Hover and
+ * double-click are handled on the root, by the data-* attributes of the nodes.
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { DiagramBounds, Viewport } from '../../types/diagram';
-import { colors, typography } from '../../theme/designTokens';
+import { ui } from '../../theme/designTokens';
 
 /** Pan step in SVG units when using arrow keys. */
 const KEYBOARD_PAN_STEP = 30;
@@ -54,7 +53,7 @@ interface HoveredElementInfo {
     svgY: number;
 }
 
-/** Parse the backend SVG string and extract the viewBox and inner content nodes. */
+/** Parse the SVG text; `viewBox` is its viewBox attribute as numbers. */
 function parseSvgContent(svgString: string): {
     viewBox: DiagramBounds | null;
     svgDoc: Document;
@@ -95,7 +94,6 @@ function getTypeLabel(elementType: string, stateType?: string): string {
     }
 }
 
-/** SVG-based VDI 3682 diagram renderer using backend SVG. */
 export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererProps>(
     function DiagramRenderer(
         {
@@ -146,7 +144,7 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
             return () => svg.removeEventListener('wheel', handler);
         }, [svgContent]);
 
-        // Inject backend SVG content into the <g> element via DOMParser.
+        // Put the nodes of the rendered SVG into the <g> element.
         useEffect(() => {
             const g = contentGroupRef.current;
             if (!g || !svgContent) {
@@ -183,9 +181,9 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
             }
         }, [svgContent, onContentBounds]);
 
-        // Highlight the element selected via the editor cursor using the
-        // highlight-glow filter shipped in the backend SVG's <defs>.
-        // Re-runs after svgContent changes because injection replaces the nodes.
+        // Highlight the element the editor's cursor is on, with the
+        // highlight-glow filter that the rendered SVG defines in its <defs>.
+        // Runs again when svgContent changes, because that replaces the nodes.
         useEffect(() => {
             const g = contentGroupRef.current;
             if (!g) return;
@@ -330,9 +328,9 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
                         alignItems: 'center',
                         justifyContent: 'center',
                         height: '100%',
-                        color: colors.ui.placeholderText,
+                        color: ui.placeholderText,
                         fontFamily: 'sans-serif',
-                        fontSize: typography.fontSize.editor,
+                        fontSize: ui.editorFontSize,
                     }}
                 >
                     No diagram to display. Write FPD text on the left to get started.
@@ -340,9 +338,9 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
             );
         }
 
-        // Extract viewBox from backend SVG for pan/zoom calculation.
-        const { viewBox: backendBounds } = parseSvgContent(svgContent);
-        const bounds = backendBounds ?? { x: 0, y: 0, width: 800, height: 600 };
+        // Pan and zoom are relative to the viewBox of the rendered SVG.
+        const { viewBox: contentBounds } = parseSvgContent(svgContent);
+        const bounds = contentBounds ?? { x: 0, y: 0, width: 800, height: 600 };
 
         const viewBoxX = bounds.x + vp.x;
         const viewBoxY = bounds.y + vp.y;
@@ -374,7 +372,7 @@ export const DiagramRenderer = forwardRef<DiagramRendererRef, DiagramRendererPro
                     preserveAspectRatio="xMidYMid meet"
                     role="img"
                     aria-label="FPD process diagram"
-                    style={{ background: colors.ui.background, cursor: 'grab' }}
+                    style={{ background: ui.diagramBackground, cursor: 'grab' }}
                     onMouseDown={onMouseDown}
                     onMouseMove={handleMouseMove}
                     onMouseLeave={handleMouseLeave}

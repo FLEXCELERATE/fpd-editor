@@ -41,7 +41,7 @@ interface UseViewportResult {
     /** Handler for touch start (pan + pinch) — attach to SVG container */
     handleTouchStart: (e: React.TouchEvent<SVGSVGElement>) => void;
     /**
-     * Provide the current diagram bounds (the backend SVG viewBox). Required for
+     * Provide the current diagram bounds (the viewBox of the rendered SVG). Required for
      * pan/zoom to translate screen pixels into diagram coordinates correctly.
      */
     setBounds: (bounds: DiagramBounds | null) => void;
@@ -201,7 +201,8 @@ export function useViewport(): UseViewportResult {
     const handleWheel = useCallback((e: React.WheelEvent<SVGSVGElement>) => {
         e.preventDefault();
 
-        // Support both React synthetic events and native events (cast via passive listener workaround).
+        // Called with a React event or, from the renderer's native wheel
+        // listener, with a DOM event, which has no currentTarget here.
         const svgElement = (e.currentTarget ??
             (e as unknown as WheelEvent).target) as SVGSVGElement;
         // Walk up to the SVG element if the target is a child element.
@@ -234,12 +235,10 @@ export function useViewport(): UseViewportResult {
     }, []);
 
     const handleMouseDown = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
-        // Left button only. Panning starts anywhere on the canvas, including on
-        // top of an element: nothing in the diagram is draggable, so requiring
-        // bare background meant a drag did nothing over most of the picture —
-        // and with the renderer's opaque background rect in the way, over almost
-        // all of it. Clicking without moving still reaches the double-click and
-        // hover handlers.
+        // Left button only. Panning starts anywhere on the canvas, also on top
+        // of an element: nothing in the diagram can be dragged, and elements
+        // and the background rect cover almost all of the picture. A click
+        // without movement still reaches the double-click and hover handlers.
         if (e.button !== 0) return;
 
         e.preventDefault();

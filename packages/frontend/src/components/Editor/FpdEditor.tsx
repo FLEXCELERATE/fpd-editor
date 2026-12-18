@@ -1,70 +1,53 @@
-/** Monaco Editor wrapper with FPD custom language support. */
+/** Monaco editor for FPD text: highlighting, completion, problem markers, undo. */
 
-import { useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
+import { useEffect, useRef, forwardRef, useImperativeHandle, useState } from 'react';
 import './monacoLoader';
 import Editor, { BeforeMount, OnMount } from '@monaco-editor/react';
 import type { editor as monacoEditor, IDisposable } from 'monaco-editor';
+import type { Diagnostic } from '@fpd-editor/core';
 import { FPD_LANGUAGE_ID, fpdLanguageDefinition, fpdLanguageConfiguration } from './fpdLanguage';
 import { createFpdCompletionProvider } from './fpdCompletion';
-import { typography } from '../../theme/designTokens';
+import { initialUndoState, nextUndoState } from './undoState';
+import { ui } from '../../theme/designTokens';
 
-const DEFAULT_VALUE = `@startfpd
-title "My Process"
-
-// Declare elements
-product P1 "Input Material"
-product P2 "Output Product"
-energy E1 "Electrical Power"
-process_operator PO1 "Processing"
-technical_resource TR1 "Machine"
-
-// Connections
-P1 --> PO1
-E1 --> PO1
-PO1 --> P2
-PO1 <..> TR1
-
-@endfpd
-`;
-
-/** Parse an error string to extract line number if present (e.g. "Line 5: ..."). */
-function parseErrorLine(errorMsg: string): number {
-    const match = errorMsg.match(/^(?:line\s+)(\d+)/i);
-    return match ? parseInt(match[1], 10) : 1;
-}
+const MARKER_OWNER = 'fpd';
 
 interface FpdEditorProps {
-    value?: string;
+    value: string;
     onChange?: (value: string) => void;
-    /** Newline-separated parse error string from the backend. */
-    parseError?: string | null;
+    /** The findings to underline in the text. Those without a line are not marked. */
+    diagnostics?: readonly Diagnostic[];
     /** Called when cursor position changes, with the current line number. */
     onCursorPositionChange?: (lineNumber: number) => void;
-    /** Undo/redo routed to the application history (single source of truth). */
-    onUndo?: () => void;
-    onRedo?: () => void;
+    /** Called when undo or redo becomes possible or impossible. */
+    onUndoStateChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
 }
 
 export interface FpdEditorRef {
     scrollToLine: (lineNumber: number) => void;
+    undo: () => void;
+    redo: () => void;
+    /**
+     * Close the current undo step. Called before the text is replaced from
+     * outside, so that undo takes back the replacement alone and not the typing
+     * before it as well.
+     */
+    pushUndoStop: () => void;
 }
 
 const FpdEditor = forwardRef<FpdEditorRef, FpdEditorProps>(
-    ({ value, onChange, parseError, onCursorPositionChange, onUndo, onRedo }, ref) => {
+    ({ value, onChange, diagnostics, onCursorPositionChange, onUndoStateChange }, ref) => {
         const editorRef = useRef<monacoEditor.IStandaloneCodeEditor | null>(null);
         const monacoRef = useRef<typeof import('monaco-editor') | null>(null);
-        const cursorDisposableRef = useRef<IDisposable | null>(null);
+        const listenersRef = useRef<IDisposable[]>([]);
+        const [mounted, setMounted] = useState(false);
 
-        // Keep latest callbacks in refs so Monaco listeners/commands registered
-        // once at mount always invoke the current handlers. Without this, the
-        // cursor listener would forever call the mount-time closure (which closes
-        // over an empty line→element map, breaking editor→diagram selection).
-        const onUndoRef = useRef(onUndo);
-        onUndoRef.current = onUndo;
-        const onRedoRef = useRef(onRedo);
-        onRedoRef.current = onRedo;
+        // Monaco's listeners are registered once, at mount. They read the
+        // callbacks from refs so that they always call the current ones.
         const onCursorPositionChangeRef = useRef(onCursorPositionChange);
         onCursorPositionChangeRef.current = onCursorPositionChange;
+        const onUndoStateChangeRef = useRef(onUndoStateChange);
+        onUndoStateChangeRef.current = onUndoStateChange;
 
         useImperativeHandle(ref, () => ({
             scrollToLine: (lineNumber: number) => {
@@ -72,21 +55,20 @@ const FpdEditor = forwardRef<FpdEditorRef, FpdEditorProps>(
                 const model = editor?.getModel();
                 if (!editor || !model) return;
 
-                const clampedLine = Math.min(Math.max(lineNumber, 1), model.getLineCount());
-
-                // Scroll to the line and center it in view
-                editor.revealLineInCenter(clampedLine);
-
-                // Highlight the line by setting selection
+                const line = Math.min(Math.max(lineNumber, 1), model.getLineCount());
+                editor.revealLineInCenter(line);
                 editor.setSelection({
-                    startLineNumber: clampedLine,
+                    startLineNumber: line,
                     startColumn: 1,
-                    endLineNumber: clampedLine,
-                    endColumn: model.getLineMaxColumn(clampedLine),
+                    endLineNumber: line,
+                    endColumn: model.getLineMaxColumn(line),
                 });
-
-                // Focus the editor
                 editor.focus();
+            },
+            undo: () => editorRef.current?.trigger('toolbar', 'undo', null),
+            redo: () => editorRef.current?.trigger('toolbar', 'redo', null),
+            pushUndoStop: () => {
+                editorRef.current?.pushUndoStop();
             },
         }));
 
@@ -103,67 +85,83 @@ const FpdEditor = forwardRef<FpdEditorRef, FpdEditorProps>(
         const handleMount: OnMount = (editor, monaco) => {
             editorRef.current = editor;
             monacoRef.current = monaco;
+            setMounted(true);
             editor.focus();
 
-            // Route undo/redo to the application history instead of Monaco's own
-            // (buffer-local) undo stack. Two competing stacks otherwise fight:
-            // Monaco's internal undo would mutate the buffer and push that as a new
-            // history entry, making undo appear dead and destroying the redo stack.
-            editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyZ, () => {
-                onUndoRef.current?.();
-            });
-            const redo = () => onRedoRef.current?.();
-            editor.addCommand(
-                monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyZ,
-                redo,
+            listenersRef.current.push(
+                editor.onDidChangeCursorPosition((e) => {
+                    onCursorPositionChangeRef.current?.(e.position.lineNumber);
+                }),
             );
-            editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyY, redo);
 
-            // Track cursor position changes
-            cursorDisposableRef.current = editor.onDidChangeCursorPosition((e) => {
-                onCursorPositionChangeRef.current?.(e.position.lineNumber);
-            });
+            const model = editor.getModel();
+            if (model) {
+                let undoState = initialUndoState(model.getAlternativeVersionId());
+                listenersRef.current.push(
+                    model.onDidChangeContent((e) => {
+                        const next = nextUndoState(undoState, {
+                            version: model.getAlternativeVersionId(),
+                            isUndoing: e.isUndoing,
+                            isRedoing: e.isRedoing,
+                        });
+                        const changed =
+                            next.canUndo !== undoState.canUndo ||
+                            next.canRedo !== undoState.canRedo;
+                        undoState = next;
+                        if (changed) {
+                            onUndoStateChangeRef.current?.({
+                                canUndo: next.canUndo,
+                                canRedo: next.canRedo,
+                            });
+                        }
+                    }),
+                );
+            }
         };
 
-        // Cleanup cursor position listener on unmount
         useEffect(() => {
             return () => {
-                cursorDisposableRef.current?.dispose();
+                listenersRef.current.forEach((listener) => listener.dispose());
+                listenersRef.current = [];
             };
         }, []);
 
-        // Set Monaco error markers when parseError changes.
+        // Underline the findings. The parser reports them a moment after the
+        // text changed, so a position can lie beyond the text as it is now.
         useEffect(() => {
-            const editor = editorRef.current;
             const monaco = monacoRef.current;
-            const model = editor?.getModel();
-            if (!monaco || !model) return;
+            const model = editorRef.current?.getModel();
+            if (!mounted || !monaco || !model) return;
 
-            if (!parseError) {
-                monaco.editor.setModelMarkers(model, 'fpd-parser', []);
-                return;
+            const markers: monacoEditor.IMarkerData[] = [];
+            for (const diagnostic of diagnostics ?? []) {
+                if (diagnostic.line === undefined || diagnostic.line > model.getLineCount()) {
+                    continue;
+                }
+                const line = Math.max(diagnostic.line, 1);
+                const endColumn = model.getLineMaxColumn(line);
+                // The column is where the statement in question starts.
+                const startColumn = Math.min(
+                    diagnostic.column ?? model.getLineFirstNonWhitespaceColumn(line),
+                    endColumn,
+                );
+                markers.push({
+                    severity:
+                        diagnostic.severity === 'error'
+                            ? monaco.MarkerSeverity.Error
+                            : monaco.MarkerSeverity.Warning,
+                    message: diagnostic.message,
+                    startLineNumber: line,
+                    startColumn: Math.max(startColumn, 1),
+                    endLineNumber: line,
+                    endColumn,
+                });
             }
-
-            const errors = parseError.split('\n').filter(Boolean);
-            const markers: monacoEditor.IMarkerData[] = errors.map((msg) => {
-                const line = parseErrorLine(msg);
-                const clampedLine = Math.min(Math.max(line, 1), model.getLineCount());
-                return {
-                    severity: monaco.MarkerSeverity.Error,
-                    message: msg,
-                    startLineNumber: clampedLine,
-                    startColumn: 1,
-                    endLineNumber: clampedLine,
-                    endColumn: model.getLineMaxColumn(clampedLine),
-                };
-            });
-
-            monaco.editor.setModelMarkers(model, 'fpd-parser', markers);
-        }, [parseError]);
+            monaco.editor.setModelMarkers(model, MARKER_OWNER, markers);
+        }, [diagnostics, mounted]);
 
         return (
             <Editor
-                defaultValue={DEFAULT_VALUE}
                 value={value}
                 language={FPD_LANGUAGE_ID}
                 theme="vs-dark"
@@ -172,7 +170,7 @@ const FpdEditor = forwardRef<FpdEditorRef, FpdEditorProps>(
                 onChange={(v) => onChange?.(v ?? '')}
                 options={{
                     minimap: { enabled: false },
-                    fontSize: typography.fontSize.editor,
+                    fontSize: ui.editorFontSize,
                     lineNumbers: 'on',
                     scrollBeyondLastLine: false,
                     wordWrap: 'on',

@@ -524,6 +524,74 @@ describe('renderSvg', () => {
             expect(defsIdx).toBeGreaterThan(-1);
             expect(firstPathIdx).toBeGreaterThan(defsIdx);
         });
+
+        it('defines every marker a connection refers to, once', () => {
+            const a = makeElement('a', 'state', 0, 0);
+            const b = makeElement('b', 'processOperator', 0, 200);
+            const c = makeElement('c', 'technicalResource', 300, 200);
+            const svg = renderSvg(
+                makeLayout(
+                    [a, b, c],
+                    [
+                        makeConnection('a', 'b'),
+                        makeConnection('a', 'b', { id: 'alt', flowType: 'alternativeFlow' }),
+                        makeConnection('a', 'b', { id: 'par', flowType: 'parallelFlow' }),
+                        makeConnection('a', 'b', { id: 'cross', isCrossSystem: true }),
+                        makeConnection('b', 'c', { isUsage: true }),
+                    ],
+                ),
+            );
+            const used = new Set(
+                [...svg.matchAll(/marker-(?:start|end)="url\(#([^)]+)\)"/g)].map((m) => m[1]),
+            );
+            expect(used.size).toBe(5);
+            for (const id of used) {
+                expect(countOccurrences(svg, `<marker id="${id}"`)).toBe(1);
+            }
+        });
+
+        it('sizes the marker of a resource assignment smaller than that of a flow', () => {
+            const svg = renderSvg(smallLayout());
+            const size = (id: string) =>
+                Number(svg.match(new RegExp(`<marker id="${id}"[^>]* markerWidth="([^"]+)"`))![1]);
+            expect(size('arrow-flow')).toBe(8);
+            expect(size('arrow-usage')).toBe(6);
+            expect(svg).toMatch(/<marker id="arrow-flow"[^>]* markerUnits="strokeWidth"/);
+        });
+
+        it('sets the label of a system limit in bold', () => {
+            const svg = renderSvg(
+                makeLayout(
+                    [makeElement('po1', 'processOperator', 100, 100)],
+                    [],
+                    [{ id: 'sys1', label: 'Plant', x: 10, y: 20, width: 400, height: 300 }],
+                ),
+            );
+            expect(svg).toMatch(
+                /<text text-anchor="start"[^>]* font-weight="bold"[^>]*><tspan x="410" y="15">Plant<\/tspan><\/text>/,
+            );
+            // Element labels are not bold.
+            expect(countOccurrences(svg, 'font-weight="bold"')).toBe(1);
+        });
+
+        it('marks a decomposed operator with a group inside its own', () => {
+            const svg = renderSvg(
+                makeLayout([
+                    makeElement('po1', 'processOperator', 0, 0, { decomposed: true }),
+                    makeElement('po2', 'processOperator', 300, 0),
+                ]),
+            );
+            assertWellFormedXml(svg);
+            expect(countOccurrences(svg, 'data-decomposed="true"')).toBe(1);
+            expect(countOccurrences(svg, '<g data-decomposition-mark="true">')).toBe(1);
+            const po1 = svg.indexOf('data-element-id="po1"');
+            const mark = svg.indexOf('data-decomposition-mark');
+            const po2 = svg.indexOf('data-element-id="po2"');
+            expect(mark).toBeGreaterThan(po1);
+            expect(mark).toBeLessThan(po2);
+            // Still one group per element: the mark carries no element id.
+            expect(countOccurrences(svg, 'data-element-id=')).toBe(2);
+        });
     });
 
     // -----------------------------------------------------------------------

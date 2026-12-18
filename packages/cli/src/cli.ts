@@ -8,8 +8,10 @@ import {
     buildXml,
     computeAllLayouts,
     computeLevelLayout,
+    errorsOf,
     exportPdf,
     renderSvg,
+    warningsOf,
     type OrientationOption,
     type PageSizeOption,
     type ProcessModel,
@@ -38,6 +40,9 @@ Usage:
                         [--page-size A4|Letter] [--orientation portrait|landscape]
                         [--level <process operator>]
   fpd import <file.xml|file.aml> [-o <file.fpd>] [--force]
+
+render replaces what it wrote before. The input file is never overwritten, and
+an existing file of another kind (-o notes.txt for an SVG) only with --force.
 
 A PDF has one page per level: the process, then each sub-process. An SVG shows
 the top level. --level draws the sub-process of one process operator instead.
@@ -120,10 +125,11 @@ function summarize(model: ProcessModel): string {
 
 /** Prints errors and warnings; returns true when the model has blocking errors. */
 function report(model: ProcessModel, io: Io): boolean {
-    for (const e of model.errors) io.err(`ERROR ${e}`);
-    for (const w of model.warnings) io.err(`WARN  ${w}`);
-    if (model.errors.length > 0) {
-        io.err(`FAIL ${model.errors.length} error(s)`);
+    const errors = errorsOf(model);
+    for (const e of errors) io.err(`ERROR ${e}`);
+    for (const w of warningsOf(model)) io.err(`WARN  ${w}`);
+    if (errors.length > 0) {
+        io.err(`FAIL ${errors.length} error(s)`);
         return true;
     }
     return false;
@@ -178,6 +184,27 @@ async function render(file: string, values: CliValues, io: Io): Promise<number> 
     }
     const pageSize = pickOption('page-size', values['page-size'], PAGE_SIZES);
     const orientation = pickOption('orientation', values.orientation, ORIENTATIONS);
+    const outDir = values['out-dir'] ?? path.dirname(file);
+    const targets = formats.map(
+        (format) => values.output ?? path.join(outDir, `${stem(file)}.${format}`),
+    );
+    for (const target of targets) {
+        if (path.resolve(target) === path.resolve(file)) {
+            throw new UsageError('output would overwrite the input file');
+        }
+    }
+    // Rendering again replaces the last result. A file of another kind
+    // (`-o notes.txt` for an SVG) is more likely a slip than a result.
+    if (
+        values.output !== undefined &&
+        path.extname(values.output).toLowerCase() !== `.${formats[0]}` &&
+        existsSync(values.output) &&
+        !values.force
+    ) {
+        throw new UsageError(
+            `${values.output} exists and is not a .${formats[0]} file; pass --force to overwrite`,
+        );
+    }
 
     const { model, diagram } = service.parse(await readFile(file, 'utf8'));
     if (report(model, io)) return EXIT_FPD_ERRORS;
@@ -191,12 +218,11 @@ async function render(file: string, values: CliValues, io: Io): Promise<number> 
         );
     }
 
-    const outDir = values['out-dir'] ?? path.dirname(file);
     if (values['out-dir'] !== undefined) await mkdir(outDir, { recursive: true });
 
     const written: string[] = [];
-    for (const format of formats) {
-        const target = values.output ?? path.join(outDir, `${stem(file)}.${format}`);
+    for (const [i, format] of formats.entries()) {
+        const target = targets[i];
         if (format === 'svg') {
             await writeFile(target, renderSvg(levelDiagram), 'utf8');
         } else if (format === 'xml') {

@@ -3,12 +3,16 @@
     "name": "FPD",
     "scopeName": "source.fpd",
     "fileTypes": [".fpd"],
+    "comment": "The words, operators and annotations are those of packages/core/src/parser/syntax.ts; src/grammar.test.ts fails when the two differ.",
     "patterns": [
         {
             "include": "#comments"
         },
         {
             "include": "#block-delimiters"
+        },
+        {
+            "include": "#annotations"
         },
         {
             "include": "#strings"
@@ -20,10 +24,19 @@
             "include": "#braces"
         },
         {
+            "include": "#layout"
+        },
+        {
             "include": "#keywords"
         },
         {
             "include": "#identifiers"
+        },
+        {
+            "include": "#ordinals"
+        },
+        {
+            "include": "#numbers"
         }
     ],
     "repository": {
@@ -40,13 +53,17 @@
             "patterns": [
                 {
                     "name": "keyword.control.fpd",
-                    "match": "@(startfpd|endfpd)\\b",
+                    "match": "@(startfpd|endfpd)(?![\\p{L}\\p{N}_])",
                     "comment": "Block start and end delimiters"
-                },
+                }
+            ]
+        },
+        "annotations": {
+            "patterns": [
                 {
                     "name": "keyword.annotation.fpd",
-                    "match": "@(boundary(?:-(?:top|bottom|left|right))?|internal)\\b",
-                    "comment": "Placement annotations for states"
+                    "match": "@(boundary-top|boundary-bottom|boundary-left|boundary-right|boundary|internal)(?![\\p{L}\\p{N}])",
+                    "comment": "Placement annotations for states. The longer ones stand first, so that @boundary does not take the start of @boundary-top."
                 }
             ]
         },
@@ -55,7 +72,7 @@
                 {
                     "name": "punctuation.definition.block.fpd",
                     "match": "[{}]",
-                    "comment": "Braces for system blocks"
+                    "comment": "Braces of system blocks, sub-processes and the layout block"
                 }
             ]
         },
@@ -64,14 +81,15 @@
                 {
                     "name": "string.quoted.double.fpd",
                     "begin": "\"",
-                    "end": "\"",
+                    "end": "\"|$",
                     "patterns": [
                         {
                             "name": "constant.character.escape.fpd",
-                            "match": "\\\\."
+                            "match": "\\\\[\"\\\\]",
+                            "comment": "The two escapes: \\\" and \\\\. Every other backslash is literal."
                         }
                     ],
-                    "comment": "Double-quoted string"
+                    "comment": "Double-quoted string. It ends with its line, closed or not."
                 }
             ]
         },
@@ -97,19 +115,40 @@
                     "match": "-->",
                     "comment": "Flow connection operator"
                 }
-            ],
-            "comment": "Connection operators (order matters: longer patterns first for greedy matching)"
+            ]
+        },
+        "layout": {
+            "patterns": [
+                {
+                    "match": "^\\s*(layout)(?=\\s*\\{)",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.layout.fpd"
+                        }
+                    },
+                    "comment": "layout opens the layout block only as the first word of a line in front of {. Anywhere else it is an identifier."
+                },
+                {
+                    "match": "^\\s*(characteristic)(?=\\s+[\\p{L}_][\\p{L}0-9_]*\\s+\")",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.characteristic.fpd"
+                        }
+                    },
+                    "comment": "characteristic starts its statement only as the first word of a line in front of an element id and a string. Anywhere else it is an identifier."
+                }
+            ]
         },
         "keywords": {
             "patterns": [
                 {
                     "name": "keyword.element.fpd",
-                    "match": "\\b(product|energy|information|process_operator|technical_resource)\\b",
+                    "match": "(?<![\\p{L}\\p{N}_])(product|energy|information|process_operator|technical_resource)(?![\\p{L}\\p{N}_])",
                     "comment": "Element type keywords"
                 },
                 {
                     "name": "keyword.other.fpd",
-                    "match": "\\b(title|system|layout|characteristic)\\b",
+                    "match": "(?<![\\p{L}\\p{N}_])(title|system)(?![\\p{L}\\p{N}_])",
                     "comment": "Other keywords"
                 }
             ]
@@ -118,8 +157,26 @@
             "patterns": [
                 {
                     "name": "variable.other.identifier.fpd",
-                    "match": "\\b[a-zA-Z_]\\w*\\b",
-                    "comment": "Identifiers (element IDs, etc.)"
+                    "match": "(?<![\\p{L}\\p{N}_])[\\p{L}_][\\p{L}\\p{N}_]*",
+                    "comment": "Identifiers (element IDs): a letter of any script or _, then letters, digits and _"
+                }
+            ]
+        },
+        "ordinals": {
+            "patterns": [
+                {
+                    "name": "constant.numeric.ordinal.fpd",
+                    "match": "#\\d+",
+                    "comment": "#2 in the layout block: the second of several items written alike"
+                }
+            ]
+        },
+        "numbers": {
+            "patterns": [
+                {
+                    "name": "constant.numeric.fpd",
+                    "match": "-?(?:\\d+\\.?\\d*|\\.\\d+)",
+                    "comment": "Coordinates and sizes in the layout block"
                 }
             ]
         }

@@ -3,8 +3,9 @@ import * as crypto from 'crypto';
 import { StateManager, StateSnapshot } from './stateManager';
 
 /**
- * Manages the FPD preview panel webview.
- * Receives SVG strings from StateManager and displays them.
+ * The preview: one webview panel beside the editor. It shows what the
+ * StateManager hands it (drawing, findings, level path) and sends back what
+ * the user does in the drawing.
  */
 export class PreviewPanel {
     private static currentPanel: PreviewPanel | undefined;
@@ -59,20 +60,16 @@ export class PreviewPanel {
         this.stateManager = stateManager;
         this.sourceEditor = sourceEditor;
 
-        // Set webview HTML
         this.panel.webview.html = this.getWebviewContent();
 
-        // Subscribe to state changes → forward SVG to webview
         this.unsubscribe = stateManager.onStateChanged((snapshot) => {
             this.sendSvgToWebview(snapshot);
         });
 
-        // Initial render
         this.update();
 
         this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
 
-        // Handle messages from webview
         this.panel.webview.onDidReceiveMessage(
             (message) => {
                 if (message.type === 'ready') {
@@ -91,11 +88,10 @@ export class PreviewPanel {
         );
     }
 
-    /** Send SVG to webview. */
     private sendSvgToWebview(snapshot: StateSnapshot): void {
         if (snapshot.svg) {
-            // Render the (possibly partial) diagram and, alongside it, any parse
-            // errors / validation warnings so problems are never silently hidden.
+            // A text with errors still has a drawing of what could be read. It is
+            // shown together with the errors and warnings, never instead of them.
             this.panel.webview.postMessage({
                 type: 'svgUpdate',
                 svg: snapshot.svg,
@@ -114,7 +110,7 @@ export class PreviewPanel {
         }
     }
 
-    /** Parse current source and update state. */
+    /** Parse the text of the source editor and show the result. */
     public async update(): Promise<void> {
         let content = '';
         if (this.sourceEditor) {
@@ -140,13 +136,14 @@ export class PreviewPanel {
         }, delay);
     }
 
-    /**
-     * Minimal webview HTML — just receives SVG via postMessage and displays it.
-     */
     private getNonce(): string {
         return crypto.randomBytes(24).toString('base64').replace(/[+/=]/g, '');
     }
 
+    /**
+     * The page of the webview. Its script receives the drawing as a message and
+     * runs only by the nonce of the Content Security Policy.
+     */
     private getWebviewContent(): string {
         const cssPath = vscode.Uri.joinPath(this.extensionUri, 'media', 'preview.css');
         const cssUri = this.panel.webview.asWebviewUri(cssPath);
@@ -216,8 +213,8 @@ export class PreviewPanel {
             return div.innerHTML;
         }
 
-        // Render a non-destructive banner listing parse errors / validation
-        // warnings above the (still visible) diagram.
+        // Errors and warnings go into a banner above the diagram, which stays
+        // visible.
         function renderDiagnostics(errors, warnings) {
             diagnostics.textContent = '';
             const items = [];
@@ -363,7 +360,7 @@ export class PreviewPanel {
 </html>`;
     }
 
-    /** Navigate source editor to a specific line. */
+    /** Put the cursor on a line (counted from 1) of the source editor and reveal it. */
     private goToLine(line: unknown): void {
         const editor = this.sourceEditor ?? vscode.window.activeTextEditor;
         if (!editor) {

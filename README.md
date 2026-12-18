@@ -35,7 +35,6 @@ Until now, there has been no dedicated, freely available tool for creating VDI 3
 fpd-editor/
 ├── packages/
 │   ├── core/               @fpd-editor/core — shared parser, layout, renderer, exporters
-│   ├── backend/            @fpd-editor/backend — Fastify REST API
 │   ├── frontend/           React + Vite web UI (Monaco editor, SVG diagram)
 │   ├── vscode-extension/   VS Code extension with language support + preview
 │   └── cli/                @fpd-editor/cli — `fpd` command line, bundled into the VS Code extension's AI skill
@@ -43,7 +42,6 @@ fpd-editor/
 │   ├── tsconfig/           Shared TypeScript configs
 │   ├── eslint-config/      Shared ESLint config
 │   └── prettier-config/    Shared Prettier config
-├── schemas/                VDI 3682 XSD schema (git submodule)
 ├── docs/
 │   ├── architecture/       Architecture Decision Records (ADRs)
 │   └── examples/           Example .fpd files
@@ -54,7 +52,7 @@ fpd-editor/
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22.12+
 - [pnpm](https://pnpm.io/) 10+
 
 ### Install & Build
@@ -67,16 +65,12 @@ pnpm turbo build
 ### Development
 
 ```bash
-# Web UI (parsing/rendering runs fully in the browser via @fpd-editor/core)
 cd packages/frontend && pnpm dev    # Vite dev server on http://localhost:5173
-
-# Optional: standalone REST API (not required by the web UI)
-cd packages/backend && pnpm dev     # Fastify API on http://localhost:8741
 ```
 
-The web app uses `@fpd-editor/core` directly in the browser — no backend
-round-trips, and documents never leave your machine. The Fastify backend
-remains available as a standalone REST API for programmatic use.
+The web app runs `@fpd-editor/core` in the browser: there is no server behind
+it, and documents never leave your machine. For scripted use there is the
+[`fpd` command line](#ai-skill-cli).
 
 ### Testing & Linting
 
@@ -97,7 +91,7 @@ pnpm test:e2e --headed
 
 ## VS Code Extension
 
-The FPD VS Code extension provides syntax highlighting, IntelliSense, diagnostics, and a live diagram preview — all without requiring the backend server.
+The FPD VS Code extension provides syntax highlighting, IntelliSense, diagnostics, and a live diagram preview. It runs on its own; there is no server to start.
 
 **Install from Marketplace:**
 Search for "FPD" in the VS Code Extensions panel, or visit the [Visual Studio Marketplace](https://marketplace.visualstudio.com/publishers/FLEXCELERATE).
@@ -107,23 +101,20 @@ See [packages/vscode-extension/README.md](packages/vscode-extension/README.md) f
 ### Building & Publishing the Extension
 
 ```bash
-# 1. Build core and the CLI (dependencies of the extension)
+# Build core and the CLI (the extension bundles both), then package a .vsix
 pnpm turbo build --filter=fpd-vscode-extension
-
-# 2. Package as .vsix
 cd packages/vscode-extension
-npx vsce package --no-dependencies
-
-# 3. Publish to Marketplace (requires PAT with Marketplace Manage scope)
-npx vsce login FLEXCELERATE
-npx vsce publish --no-dependencies
+pnpm run package
+pnpm exec vsce package --no-dependencies
 ```
 
 > `--no-dependencies` is required because `vsce` uses `npm` internally, which doesn't resolve pnpm workspace dependencies.
 
+Publishing is done by the release workflow, not by hand: a change that should be released carries a changeset (`pnpm changeset`); on `main` the workflow opens a "version packages" pull request, and merging that one builds the extension, creates the GitHub release and publishes to the Marketplace. See [packages/vscode-extension/PACKAGING.md](packages/vscode-extension/PACKAGING.md).
+
 ## AI Skill (CLI)
 
-The `fpd` CLI lets AI agents such as Claude Code or GitHub Copilot write, edit, validate and export FPDs in any project — no editor or backend needed. The agent writes the `.fpd` text; the CLI checks it and renders SVG, PDF, VDI 3682 XML or AutomationML. A skill file (`SKILL.md`) teaches the agent the syntax and the VDI 3682 rules.
+The `fpd` CLI lets AI agents such as Claude Code or GitHub Copilot write, edit, validate and export FPDs in any project — no editor needed. The agent writes the `.fpd` text; the CLI checks it and renders SVG, PDF, VDI 3682 XML or AutomationML. A skill file (`SKILL.md`) teaches the agent the syntax and the VDI 3682 rules.
 
 The skill and the bundled CLI ship with the VS Code extension, which copies them into your project (see [VS Code Extension](#vs-code-extension) → AI Skill). Requires Node.js 20+. Then just ask, e.g. _"Create an FPD for the dosing module in spec.md"_ or _"Export anlage.fpd as PDF and XML"_.
 
@@ -176,6 +167,10 @@ Syntax: `keyword <id> "optional label"`
 | `information`        | State    | Data or control signal      |
 | `process_operator`   | Process  | Operation or transformation |
 | `technical_resource` | Resource | Machine or equipment        |
+
+An id starts with a letter or `_` and continues with letters, digits and `_`. Keywords cannot be ids, and neither can `system_1`, `system_2`, …: the editor numbers the systems of a document this way.
+
+A label is everything between the quotes on one line. Inside it, `\"` stands for a quote and `\\` for a backslash; any other backslash is just that, so `"C:\temp"` reads as written.
 
 ### Placement Annotations
 

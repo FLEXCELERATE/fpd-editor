@@ -1,22 +1,16 @@
 /**
- * Shared connection routing and layout utilities.
- *
- * Used by both the SVG renderer and the PDF exporter to compute
- * port positions, orthogonal waypoints, content bounds, and
- * automatic font sizing.
+ * Where the connections of a diagram run and how much room the drawing takes:
+ * port positions, orthogonal waypoints and content bounds. The drawing (see
+ * `drawing.ts`) is built on these, so they hold for every output format.
  */
 
+import { dict } from '../utils';
 import { LayoutElement, LayoutConnection, SystemLimitRect } from './layout';
 import { SYSTEM_LIMIT_LABEL_FONT_SIZE } from './designTokens';
+import { measureText, stateLabelWidth, STATE_LABEL_BLOCK_H, STATE_LABEL_GAP } from './textMetrics';
 import {
-    measureLines,
-    measureText,
-    stateLabelWidth,
-    STATE_LABEL_BLOCK_H,
-    STATE_LABEL_GAP,
-} from './textMetrics';
-import {
-    Obstacle,
+    type Obstacle,
+    type Point,
     createRouterGrid,
     routeConnection,
     markPathOccupancy,
@@ -25,14 +19,14 @@ import {
 
 // ---------- Geometry primitives ----------
 
-export type Point = [number, number];
+export type { Point };
 
 export function centerOf(el: LayoutElement): Point {
     return [el.x + el.width / 2, el.y + el.height / 2];
 }
 
 /** Which side of `el` faces the given point. */
-export function sideTowards(el: LayoutElement, [tx, ty]: Point): string {
+function sideTowards(el: LayoutElement, [tx, ty]: Point): string {
     const [cx, cy] = centerOf(el);
     const dx = tx - cx;
     const dy = ty - cy;
@@ -84,11 +78,6 @@ export function orthogonalWaypoints(src: Point, tgt: Point, sSide: string, tSide
 }
 
 /**
- * What a connection must not be drawn across: every element body, plus every
- * state's label block. Labels are part of the drawing, so treating them as
- * obstacles is what keeps edges from crossing text.
- */
-/**
  * Clearance a *connection* keeps from a label block.
  *
  * The block is an estimate of where the glyphs land, so a line laid flush against
@@ -98,6 +87,11 @@ export function orthogonalWaypoints(src: Point, tgt: Point, sSide: string, tSide
  */
 export const LABEL_OBSTACLE_MARGIN = 3;
 
+/**
+ * What a connection must not be drawn across: every element body, plus every
+ * state's label block. Labels are part of the drawing, so treating them as
+ * obstacles is what keeps edges from crossing text.
+ */
 export function collectObstacles(elements: LayoutElement[], labelMargin: number = 0): Obstacle[] {
     const obstacles: Obstacle[] = [];
     for (const el of elements) {
@@ -159,7 +153,7 @@ export function computeRouting(
     elements: LayoutElement[],
     connections: LayoutConnection[],
 ): RoutedConnection[] {
-    const lookup: Record<string, LayoutElement> = {};
+    const lookup: Record<string, LayoutElement> = dict();
     for (const el of elements) {
         lookup[el.id] = el;
     }
@@ -184,9 +178,9 @@ export function computeRouting(
 
     // Step 1b: a bundle of parallel or alternative flows meets its shared element
     // at one point, so its members must first agree on which side that point is
-    // on. Deciding per flow put two parallel inflows on different sides of the
-    // same operator — 'top' for one, 'right' for the other — and they could then
-    // never share a port. The side is taken from the bundle as a whole.
+    // on. Decided per flow, two parallel inflows can end up on different sides
+    // of the same operator — 'top' for one, 'right' for the other — and then
+    // never share a port. So the side is taken from the bundle as a whole.
     const bundleMembers = new Map<string, PortGroupEntry[]>();
     for (let i = 0; i < metas.length; i++) {
         const flowType = metas[i].conn.flowType || 'flow';
@@ -234,7 +228,7 @@ export function computeRouting(
     }
 
     // Step 2: group by (elementId, side)
-    const portGroups: Record<string, PortGroup> = {};
+    const portGroups: Record<string, PortGroup> = dict();
     for (let i = 0; i < metas.length; i++) {
         const m = metas[i];
         const sKey = `${m.source.id}:${m.sourceSide}`;
@@ -274,8 +268,8 @@ export function computeRouting(
 
         // Alternative and parallel flows branch from — or merge into — a single
         // point, so all of them on one side of an element share one port. A plain
-        // flow keeps its own, which is what tells the three apart in the drawing
-        // now that they are all black and solid.
+        // flow keeps its own. That is what tells the three apart in the drawing:
+        // they are all black and solid.
         const bundles: PortGroupEntry[][] = [];
         const bundleOf = new Map<string, number>();
         for (const entry of entries) {
@@ -484,18 +478,4 @@ export function computeContentBounds(
     const maxX = Math.max(...allRight) + margin;
     const maxY = Math.max(...allBottom) + margin;
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-}
-
-// ---------- Font sizing ----------
-
-export function autoFontSize(
-    lines: string[],
-    maxWidthPx: number,
-    defaultSize: number,
-    minSize: number = 7,
-): number {
-    const needed = measureLines(lines, defaultSize);
-    if (needed <= maxWidthPx) return defaultSize;
-    if (needed <= 0) return defaultSize;
-    return Math.max(minSize, (defaultSize * maxWidthPx) / needed);
 }

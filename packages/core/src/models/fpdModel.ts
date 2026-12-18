@@ -1,6 +1,9 @@
 /** Data models for VDI 3682 Formalized Process Description elements. */
 
-export type StateType = 'product' | 'energy' | 'information';
+import { dict } from '../utils';
+
+export const STATE_TYPES = ['product', 'energy', 'information'] as const;
+export type StateType = (typeof STATE_TYPES)[number];
 
 export type StatePlacement =
     | 'boundary'
@@ -10,7 +13,8 @@ export type StatePlacement =
     | 'boundary-right'
     | 'internal';
 
-export type FlowType = 'flow' | 'alternativeFlow' | 'parallelFlow';
+export const FLOW_TYPES = ['flow', 'alternativeFlow', 'parallelFlow'] as const;
+export type FlowType = (typeof FLOW_TYPES)[number];
 
 export interface Identification {
     uniqueIdent: string;
@@ -145,5 +149,5 @@ export interface ModelLayout {
 }
 
 export function createModelLayout(): ModelLayout {
-    return { elements: {}, systems: {}, connections: {} };
+    return { elements: dict(), systems: dict(), connections: dict() };
 }

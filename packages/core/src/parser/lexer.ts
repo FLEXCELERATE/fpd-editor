@@ -1,5 +1,6 @@
 /** Lexer that tokenizes FPD text into a stream of typed tokens. */
 
+import type { Diagnostic } from '../models/diagnostic';
 import {
     CONNECTION_OPERATORS,
     CONNECTION_OPERATORS_SORTED,
@@ -17,17 +18,6 @@ export interface Token {
     column: number;
 }
 
-export class LexerError extends Error {
-    line: number;
-    column: number;
-
-    constructor(message: string, line: number, column: number) {
-        super(`Line ${line}, Col ${column}: ${message}`);
-        this.line = line;
-        this.column = column;
-    }
-}
-
 export class Lexer {
     private source: string;
     private pos = 0;
@@ -36,10 +26,10 @@ export class Lexer {
     private tokens: Token[] = [];
 
     /**
-     * Diagnostics collected while tokenizing. The lexer never throws; callers
-     * (the parser) drain these into `model.errors` after `tokenize()`.
+     * Problems found while tokenizing. The lexer never throws; the parser adds
+     * these to the diagnostics of the model.
      */
-    readonly errors: string[] = [];
+    readonly errors: Diagnostic[] = [];
 
     constructor(source: string) {
         this.source = source;
@@ -207,23 +197,35 @@ export class Lexer {
         const startCol = this.column;
         const startLine = this.line;
         this.advance(); // skip opening quote
-        const start = this.pos;
+        let value = '';
         while (
             this.pos < this.source.length &&
             this.source[this.pos] !== '"' &&
             this.source[this.pos] !== '\n'
         ) {
+            // `\"` and `\\` stand for a quote and a backslash. Any other
+            // backslash is just that, so `"C:\temp"` reads as it is written.
+            const next = this.source[this.pos + 1];
+            if (this.source[this.pos] === '\\' && (next === '"' || next === '\\')) {
+                this.pos++;
+                this.column++;
+            }
+            value += this.source[this.pos];
             this.pos++;
             this.column++;
         }
-        const value = this.source.substring(start, this.pos);
         if (this.pos < this.source.length && this.source[this.pos] === '"') {
             this.pos++;
             this.column++;
         } else {
-            // End of line or end of input reached without a closing quote.
-            // Record the problem but still emit the token (graceful recovery).
-            this.errors.push(`Line ${startLine}: Unterminated string`);
+            // The line or the input ends before the closing quote. The token is
+            // emitted all the same, so that parsing goes on.
+            this.errors.push({
+                severity: 'error',
+                message: 'Unterminated string',
+                line: startLine,
+                column: startCol,
+            });
         }
         this.tokens.push({ type: TokenType.STRING, value, line: startLine, column: startCol });
     }

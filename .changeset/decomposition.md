@@ -1,6 +1,5 @@
 ---
 '@fpd-editor/core': minor
-'@fpd-editor/backend': minor
 '@fpd-editor/cli': minor
 'fpd-editor-frontend': minor
 'fpd-vscode-extension': minor

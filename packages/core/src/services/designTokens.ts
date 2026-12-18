@@ -1,8 +1,6 @@
 /**
- * Shared design tokens for VDI 3682 diagram rendering.
- *
- * Single source of truth for colours, font sizes, and stroke widths
- * used by both the SVG renderer and the PDF exporter.
+ * Design tokens for VDI 3682 diagrams: the colours, font sizes, stroke widths
+ * and fixed sizes of the drawing, whatever format it is written to.
  */
 
 // ---------- Colour palette (hex) ----------
@@ -37,3 +35,22 @@ export const SYSTEM_LIMIT_LABEL_FONT_SIZE = 12;
 // ---------- Stroke ----------
 
 export const STROKE_WIDTH = 1.5;
+/** Dashes and gaps of a system limit's frame. */
+export const SYSTEM_LIMIT_DASH: readonly number[] = [10, 12];
+/** Dashes and gaps of the line that assigns a resource to an operator. */
+export const USAGE_DASH: readonly number[] = [6, 4];
+
+// ---------- Sizes ----------
+
+/** Corner radius of a technical resource: half its usual height, for round ends. */
+export const TECHNICAL_RESOURCE_RADIUS = 40;
+
+/** Length and width of a flow's arrowhead, in widths of its line. */
+export const ARROWHEAD_WIDTHS = 8;
+/** The heads of a resource assignment are smaller: it has one at each end. */
+export const ARROWHEAD_WIDTHS_USAGE = 6;
+
+/** Side length of the mark on an operator that has a sub-process. */
+export const DECOMPOSITION_MARK_SIZE = 11;
+export const DECOMPOSITION_MARK_STROKE_WIDTH = 1;
+export const DECOMPOSITION_PLUS_STROKE_WIDTH = 1.2;

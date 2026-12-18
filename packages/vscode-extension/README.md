@@ -3,8 +3,8 @@
 > Language support for FPD (Formalized Process Description, VDI 3682) — a text-first approach to process engineering diagrams.
 
 [![Version](https://img.shields.io/visual-studio-marketplace/v/FLEXCELERATE.fpd-vscode-extension)](https://marketplace.visualstudio.com/items?itemName=FLEXCELERATE.fpd-vscode-extension)
-[![VS Code](https://img.shields.io/badge/VS%20Code-1.85.0+-green.svg)]()
-[![License](https://img.shields.io/badge/license-MIT-green.svg)]()
+[![VS Code](https://img.shields.io/badge/VS%20Code-1.85.0+-green.svg)](<>)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](<>)
 
 ## Features
 
@@ -17,25 +17,25 @@ Rich syntax highlighting for `.fpd` files with TextMate grammar support:
 - **Annotations**: `@boundary`, `@boundary-top/-bottom/-left/-right`, `@internal`
 - **Block delimiters**: `@startfpd`, `@endfpd`
 - **Comments**: `//` line comments
-- **Strings**: Double-quoted labels
+- **Strings**: Double-quoted labels, with the escapes `\"` and `\\`
+- **Numbers**: Coordinates and `#2` ordinals in the `layout` block
 
 ### IntelliSense & Autocompletion
 
 Smart autocompletion as you type:
 
-- Element type keywords with snippets
-- Connection operators after identifiers
-- Automatic snippet expansion with placeholders
-- Context-aware suggestions
+- Keywords with snippets and placeholders: the element types, `title`, `system`, `layout`
+- Block delimiters and placement annotations
+- Connection operators after an identifier
 
 ### Real-time Diagnostics
 
-Instant error detection with red squiggly underlines:
+The editor checks the text as you type, with the same parser and validator that draw the preview and write the exports. What they find is underlined in the text and listed in the Problems panel:
 
-- Syntax validation
-- Connection type rules (e.g., products cannot connect directly to products)
-- Missing or duplicate declarations
-- Invalid operator usage
+- **Errors** (red): the text cannot be read as written, for example an unterminated string, a duplicate ID, a connection to an element that is not defined, or a missing `@endfpd`
+- **Warnings** (yellow): the text can be read but breaks a rule of VDI 3682, for example a flow from one state directly to another inside a system, or an element that is connected to nothing
+
+A finding is marked on the word it is about, or on its line. One about the document as a whole (a missing `@endfpd`) is marked on the first line. The preview shows the same findings above the diagram.
 
 ### Live Diagram Preview
 
@@ -59,6 +59,8 @@ Export your diagrams in multiple formats via Command Palette (`Ctrl+Shift+P`):
 - **FPD: Export VDI 3682 XML** — Structured VDI 3682 XML format (top level only, without sub-processes)
 - **FPD: Export AutomationML** — CAEX 3.0 with the VDI_FPD domain library, for the AutomationML Editor
 - **FPD: Export FPD Text** — Plain `.fpd` text file
+
+When a format cannot hold everything the text says, the file is still written; a message and the "FPD" output channel say what was left out.
 
 ### AI Skill
 
@@ -96,7 +98,7 @@ Requires Node.js 20+ on `PATH`; the agent runs the CLI with `node`.
 
 ### Prerequisites
 
-No external dependencies required. The extension runs entirely in TypeScript within VS Code.
+None. Only the AI skill needs Node.js 20+ (see above).
 
 ## Getting Started
 
@@ -149,6 +151,18 @@ Press `Ctrl+Shift+P` and run one of the export commands (SVG, PDF, XML, Automati
 | `information`        | Information flow              | `information I1 "Recipe"`               |
 | `process_operator`   | Active transformation process | `process_operator PO1 "Mixer"`          |
 | `technical_resource` | Equipment/infrastructure      | `technical_resource TR1 "Storage Tank"` |
+
+An ID starts with a letter or `_`, followed by letters, digits and `_`, and is unique in the file. Keywords cannot be IDs, and neither can names of the form `system_1`, `system_2`, …: they are reserved for the systems of a document.
+
+### Labels
+
+A label is a string in double quotes on one line. Two escapes exist: `\"` for a quote and `\\` for a backslash. Every other backslash stands for itself.
+
+```fpd
+product P1 "5\" pipe"
+technical_resource T1 "C:\plant\tank.cfg"   // read as written
+information I1 "ends with a backslash \\"
+```
 
 ### Connection Operators
 

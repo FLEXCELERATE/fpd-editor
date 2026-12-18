@@ -1,528 +1,174 @@
 import * as vscode from 'vscode';
+import { CONNECTION_OPERATORS, FpdService } from '@fpd-editor/core';
+import type { Diagnostic as FpdDiagnostic } from '@fpd-editor/core';
+
+/** Typing pauses this long before the document is checked again. */
+const VALIDATION_DELAY_MS = 300;
+
+const DIAGNOSTIC_SOURCE = 'fpd';
+
+function escapeRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /**
- * Diagnostics provider for FPD language
- * Provides real-time syntax and validation error detection
+ * What a column of core can point at, tried in this order at that position: a
+ * string (to its closing quote or the end of the line), a connection operator,
+ * an `@word`, a word, a `#2` ordinal, a number. The operators come from core
+ * and stand before the number, so that `-->` is not read as a sign.
  */
-export class FpdDiagnosticsProvider {
-    private diagnosticCollection: vscode.DiagnosticCollection;
+const TOKEN_AT = new RegExp(
+    [
+        String.raw`"(?:\\["\\]|[^"])*"?`,
+        ...[...CONNECTION_OPERATORS.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp),
+        String.raw`@[\p{L}\p{N}_-]+`,
+        String.raw`[\p{L}_][\p{L}\p{N}_]*`,
+        String.raw`#\d+`,
+        String.raw`-?(?:\d+\.?\d*|\.\d+)`,
+    ].join('|'),
+    'uy',
+);
 
-    constructor() {
-        this.diagnosticCollection = vscode.languages.createDiagnosticCollection('fpd');
+/**
+ * The part of the document a finding of core is shown on. Core counts lines
+ * and columns from 1, VS Code from 0.
+ *
+ * - Line and column: the token that starts at the column, or the one character
+ *   there when it starts none.
+ * - Line only: that line without its indentation.
+ * - No line (a finding about the document as a whole): the first line.
+ */
+export function diagnosticRange(
+    document: vscode.TextDocument,
+    diagnostic: FpdDiagnostic,
+): vscode.Range {
+    const lastLine = Math.max(document.lineCount - 1, 0);
+    const line = Math.min(Math.max((diagnostic.line ?? 1) - 1, 0), lastLine);
+    const text = document.lineAt(line).text;
+
+    if (diagnostic.line !== undefined && diagnostic.column !== undefined) {
+        const start = diagnostic.column - 1;
+        if (start >= 0 && start < text.length) {
+            TOKEN_AT.lastIndex = start;
+            const token = TOKEN_AT.exec(text);
+            const length = token ? token[0].length : 1;
+            return new vscode.Range(
+                new vscode.Position(line, start),
+                new vscode.Position(line, start + length),
+            );
+        }
     }
 
-    /**
-     * Validate a document and update diagnostics
-     */
+    const start = text.length - text.trimStart().length;
+    const end = Math.max(text.trimEnd().length, start);
+    return new vscode.Range(new vscode.Position(line, start), new vscode.Position(line, end));
+}
+
+/** The findings of core about `document`, as VS Code shows them. */
+export function toVscodeDiagnostics(
+    document: vscode.TextDocument,
+    diagnostics: readonly FpdDiagnostic[],
+): vscode.Diagnostic[] {
+    return diagnostics.map((diagnostic) => {
+        const result = new vscode.Diagnostic(
+            diagnosticRange(document, diagnostic),
+            diagnostic.message,
+            diagnostic.severity === 'error'
+                ? vscode.DiagnosticSeverity.Error
+                : vscode.DiagnosticSeverity.Warning,
+        );
+        result.source = DIAGNOSTIC_SOURCE;
+        return result;
+    });
+}
+
+/**
+ * Shows what core's parser and validator find in an FPD document. There is no
+ * second set of rules here: a text is wrong exactly when core says so, which
+ * is also what the preview and the exports go by.
+ */
+export class FpdDiagnosticsProvider {
+    private readonly diagnosticCollection =
+        vscode.languages.createDiagnosticCollection(DIAGNOSTIC_SOURCE);
+    private readonly service = new FpdService();
+
+    constructor(private readonly outputChannel?: vscode.OutputChannel) {}
+
     public validateDocument(document: vscode.TextDocument): void {
         if (document.languageId !== 'fpd') {
             return;
         }
+        this.diagnosticCollection.set(document.uri, this.check(document));
+    }
 
-        const diagnostics: vscode.Diagnostic[] = [];
+    private check(document: vscode.TextDocument): vscode.Diagnostic[] {
         const text = document.getText();
-        const lines = text.split('\n');
-        const declaredElements = new Map<
-            string,
-            { type: string; line: number; systemId: string | null }
-        >();
-
-        let inFpdBlock = false;
-        let inLayoutBlock = false;
-        let layoutDepth = 0;
-        let inCharacteristicBlock = false;
-        let hasStartFpd = false;
-        let systemDepth = 0;
-        let currentSystemId: string | null = null;
-        const systemStack: (string | null)[] = [];
-
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i].trim();
-            const lineNumber = i;
-
-            // Skip empty lines and comments
-            if (!line || line.startsWith('//')) {
-                continue;
-            }
-
-            // Check for @startfpd and @endfpd
-            if (line === '@startfpd') {
-                if (inFpdBlock) {
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            0,
-                            line.length,
-                            'Nested @startfpd blocks are not allowed',
-                            vscode.DiagnosticSeverity.Error,
-                        ),
-                    );
-                }
-                inFpdBlock = true;
-                hasStartFpd = true;
-                continue;
-            }
-
-            if (line === '@endfpd') {
-                if (!inFpdBlock) {
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            0,
-                            line.length,
-                            '@endfpd without matching @startfpd',
-                            vscode.DiagnosticSeverity.Error,
-                        ),
-                    );
-                }
-                inFpdBlock = false;
-                continue;
-            }
-
-            // Content outside FPD block
-            if (!inFpdBlock && hasStartFpd) {
-                diagnostics.push(
-                    this.createDiagnostic(
-                        lineNumber,
-                        0,
-                        line.length,
-                        'Content outside @startfpd...@endfpd block',
-                        vscode.DiagnosticSeverity.Error,
-                    ),
-                );
-                continue;
-            }
-
-            // Layout block: pinned geometry, one entry per line. Its entries look
-            // like declarations and connections followed by coordinates, so they
-            // are skipped here rather than run through the checks below.
-            if (inLayoutBlock) {
-                // Sections for sub-processes (`O1 { … }`) nest inside the block.
-                if (line.endsWith('{')) {
-                    layoutDepth++;
-                } else if (line === '}') {
-                    if (layoutDepth > 0) {
-                        layoutDepth--;
-                    } else {
-                        inLayoutBlock = false;
-                    }
-                }
-                continue;
-            }
-            if (/^layout\s*\{$/.test(line)) {
-                inLayoutBlock = true;
-                continue;
-            }
-
-            // Characteristic: one statement, with its seldom used fields in a
-            // block of its own. The parser checks it; nothing in it is an
-            // element or a connection.
-            if (inCharacteristicBlock) {
-                if (line === '}') {
-                    inCharacteristicBlock = false;
-                }
-                continue;
-            }
-            if (/^characteristic\s+\w+\s+"/.test(line)) {
-                inCharacteristicBlock = line.endsWith('{');
-                continue;
-            }
-
-            // System block opening: system "Name" {
-            const systemMatch = line.match(/^system\s+"([^"]*)"\s*\{$/);
-            if (systemMatch) {
-                systemStack.push(currentSystemId);
-                currentSystemId = systemMatch[1] || `system_${systemDepth}`;
-                systemDepth++;
-                continue;
-            }
-
-            // Sub-process: the block after a process operator. What is declared in
-            // it belongs to the operator; the block closes like a system block.
-            const subProcessMatch = line.match(/^process_operator\s+(\w+)(?:\s+"([^"]*)")?\s*\{$/);
-            if (subProcessMatch) {
-                const operatorId = subProcessMatch[1];
-                if (declaredElements.has(operatorId)) {
-                    const prevDecl = declaredElements.get(operatorId)!;
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            line.indexOf(operatorId),
-                            operatorId.length,
-                            `Element '${operatorId}' already declared on line ${prevDecl.line + 1}`,
-                            vscode.DiagnosticSeverity.Error,
-                        ),
-                    );
-                } else {
-                    declaredElements.set(operatorId, {
-                        type: 'process_operator',
-                        line: lineNumber,
-                        systemId: currentSystemId,
-                    });
-                }
-                systemStack.push(currentSystemId);
-                currentSystemId = operatorId;
-                systemDepth++;
-                continue;
-            }
-
-            // Closing brace for a system block or a sub-process
-            if (line === '}') {
-                if (systemDepth > 0) {
-                    systemDepth--;
-                    currentSystemId = systemStack.pop() ?? null;
-                } else {
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            0,
-                            1,
-                            'Unexpected closing brace without matching block',
-                            vscode.DiagnosticSeverity.Error,
-                        ),
-                    );
-                }
-                continue;
-            }
-
-            // Validate element declarations (with optional label and optional annotation)
-            // Matches: product P1 "Label" @boundary  OR  product P1 "Label"  OR  product P1
-            const elementMatch = line.match(
-                /^(product|energy|information|process_operator|technical_resource)\s+(\w+)(?:\s+"([^"]*)")?(?:\s+(@boundary(?:-(?:top|bottom|left|right))?|@internal))?$/,
-            );
-            if (elementMatch) {
-                const [, elementType, elementId, , annotation] = elementMatch;
-
-                if (declaredElements.has(elementId)) {
-                    const prevDecl = declaredElements.get(elementId)!;
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            line.indexOf(elementId),
-                            elementId.length,
-                            `Element '${elementId}' already declared on line ${prevDecl.line + 1}`,
-                            vscode.DiagnosticSeverity.Error,
-                        ),
-                    );
-                } else {
-                    declaredElements.set(elementId, {
-                        type: elementType,
-                        line: lineNumber,
-                        systemId: currentSystemId,
-                    });
-                }
-
-                // Warn if annotation used on non-state elements
-                if (annotation && !['product', 'energy', 'information'].includes(elementType)) {
-                    const annotIdx = line.indexOf(annotation);
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            annotIdx,
-                            annotation.length,
-                            `Placement annotation '${annotation}' is only valid on state elements (product, energy, information)`,
-                            vscode.DiagnosticSeverity.Warning,
-                        ),
-                    );
-                }
-
-                continue;
-            }
-
-            // Validate title declarations
-            const titleMatch = line.match(/^title\s+"([^"]*)"$/);
-            if (titleMatch) {
-                const [, title] = titleMatch;
-                if (!title) {
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            line.indexOf('""'),
-                            2,
-                            'Title cannot be empty',
-                            vscode.DiagnosticSeverity.Warning,
-                        ),
-                    );
-                }
-                continue;
-            }
-
-            // Validate connections
-            const connectionMatch = line.match(/^(\w+)\s+(-->|-\.->|==>|<\.\.>)\s+(\w+)$/);
-            if (connectionMatch) {
-                const [, sourceId, operator, targetId] = connectionMatch;
-
-                // Check if elements are declared
-                if (!declaredElements.has(sourceId)) {
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            line.indexOf(sourceId),
-                            sourceId.length,
-                            `Element '${sourceId}' is not declared`,
-                            vscode.DiagnosticSeverity.Error,
-                        ),
-                    );
-                }
-
-                if (!declaredElements.has(targetId)) {
-                    diagnostics.push(
-                        this.createDiagnostic(
-                            lineNumber,
-                            line.lastIndexOf(targetId),
-                            targetId.length,
-                            `Element '${targetId}' is not declared`,
-                            vscode.DiagnosticSeverity.Error,
-                        ),
-                    );
-                }
-
-                // Validate connection rules
-                if (declaredElements.has(sourceId) && declaredElements.has(targetId)) {
-                    const sourceEl = declaredElements.get(sourceId)!;
-                    const targetEl = declaredElements.get(targetId)!;
-
-                    const isCrossSystem =
-                        systemDepth === 0 &&
-                        sourceEl.systemId !== null &&
-                        targetEl.systemId !== null &&
-                        sourceEl.systemId !== targetEl.systemId;
-
-                    const validationError = this.validateConnection(
-                        sourceEl.type,
-                        targetEl.type,
-                        operator,
-                        isCrossSystem,
-                    );
-                    if (validationError) {
-                        diagnostics.push(
-                            this.createDiagnostic(
-                                lineNumber,
-                                line.indexOf(operator),
-                                operator.length,
-                                validationError,
-                                vscode.DiagnosticSeverity.Error,
-                            ),
-                        );
-                    }
-                }
-                continue;
-            }
-
-            // Check for malformed element declarations
-            const malformedElementMatch = line.match(
-                /^(product|energy|information|process_operator|technical_resource)\s+/,
-            );
-            if (malformedElementMatch) {
-                diagnostics.push(
-                    this.createDiagnostic(
-                        lineNumber,
-                        0,
-                        line.length,
-                        'Invalid element declaration syntax. Expected: <type> <ID> ["<Label>"] [@boundary|@boundary-top|@boundary-bottom|@boundary-left|@boundary-right|@internal]',
-                        vscode.DiagnosticSeverity.Error,
-                    ),
-                );
-                continue;
-            }
-
-            // Check for malformed system blocks
-            const malformedSystemMatch = line.match(/^system\s+/);
-            if (malformedSystemMatch) {
-                diagnostics.push(
-                    this.createDiagnostic(
-                        lineNumber,
-                        0,
-                        line.length,
-                        'Invalid system syntax. Expected: system "<Name>" {',
-                        vscode.DiagnosticSeverity.Error,
-                    ),
-                );
-                continue;
-            }
-
-            // Check for malformed title declarations
-            const malformedTitleMatch = line.match(/^title\s+/);
-            if (malformedTitleMatch) {
-                diagnostics.push(
-                    this.createDiagnostic(
-                        lineNumber,
-                        0,
-                        line.length,
-                        'Invalid title syntax. Expected: title "<Title Text>"',
-                        vscode.DiagnosticSeverity.Error,
-                    ),
-                );
-                continue;
-            }
-
-            // Check for malformed connections
-            const malformedConnectionMatch = line.match(/^(\w+)\s+(-->|-\.->|==>|<\.\.>)\s*/);
-            if (malformedConnectionMatch) {
-                diagnostics.push(
-                    this.createDiagnostic(
-                        lineNumber,
-                        0,
-                        line.length,
-                        'Invalid connection syntax. Expected: <source_id> <operator> <target_id>',
-                        vscode.DiagnosticSeverity.Error,
-                    ),
-                );
-                continue;
-            }
-
-            // Unknown syntax
-            if (inFpdBlock && line !== '@startfpd' && line !== '@endfpd') {
-                diagnostics.push(
-                    this.createDiagnostic(
-                        lineNumber,
-                        0,
-                        line.length,
-                        'Unrecognized syntax',
-                        vscode.DiagnosticSeverity.Error,
-                    ),
-                );
-            }
+        // An empty document is not an FPD yet; the preview treats it the same way.
+        if (!text.trim()) {
+            return [];
         }
-
-        // Check for missing @endfpd
-        if (inFpdBlock) {
-            const lastLine = lines.length - 1;
-            diagnostics.push(
-                this.createDiagnostic(
-                    lastLine,
-                    0,
-                    lines[lastLine].length,
-                    'Missing @endfpd to close the FPD block',
-                    vscode.DiagnosticSeverity.Error,
-                ),
-            );
+        try {
+            const { model } = this.service.parse(text);
+            return toVscodeDiagnostics(document, model.diagnostics);
+        } catch (error) {
+            // The parser reports problems of the text as diagnostics and does not
+            // throw. If it throws all the same, that is a defect in the checker:
+            // say so once on the first line, so that typing goes on undisturbed.
+            const message = error instanceof Error ? error.message : String(error);
+            this.outputChannel?.appendLine(`Diagnostics failed: ${message}`);
+            return toVscodeDiagnostics(document, [
+                { severity: 'error', message: `The FPD check failed: ${message}` },
+            ]);
         }
-
-        // Check for unclosed system blocks
-        if (systemDepth > 0) {
-            const lastLine = lines.length - 1;
-            diagnostics.push(
-                this.createDiagnostic(
-                    lastLine,
-                    0,
-                    lines[lastLine].length,
-                    `${systemDepth} unclosed block(s)`,
-                    vscode.DiagnosticSeverity.Error,
-                ),
-            );
-        }
-
-        this.diagnosticCollection.set(document.uri, diagnostics);
     }
 
-    /**
-     * Validate connection rules between element types
-     * Returns error message if invalid, null if valid
-     */
-    private validateConnection(
-        sourceType: string,
-        targetType: string,
-        operator: string,
-        isCrossSystem: boolean = false,
-    ): string | null {
-        const flowTypes = new Set(['product', 'energy', 'information']);
-
-        // Flow operators (-->, -.->, ==>) have specific rules
-        if (operator === '-->' || operator === '-.->' || operator === '==>') {
-            // State -> State: allowed only as cross-system connection
-            if (flowTypes.has(sourceType) && flowTypes.has(targetType)) {
-                if (isCrossSystem) {
-                    return null; // Valid cross-system connection
-                }
-                return `Cannot connect ${sourceType} directly to ${targetType}. Flow connections require a process_operator (or use outside system blocks for cross-system flows).`;
-            }
-
-            // Technical resources cannot use flow operators (should use <..>)
-            if (sourceType === 'technical_resource' || targetType === 'technical_resource') {
-                return `Technical resources cannot use flow connections (${operator}). Use <..> instead.`;
-            }
-        }
-
-        // Usage connection (<..>) connects process_operator <-> technical_resource
-        if (operator === '<..>') {
-            const validPair =
-                (sourceType === 'process_operator' && targetType === 'technical_resource') ||
-                (sourceType === 'technical_resource' && targetType === 'process_operator');
-            if (!validPair) {
-                return `Usage connection (<..>) must connect process_operator and technical_resource.`;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Create a diagnostic object
-     */
-    private createDiagnostic(
-        line: number,
-        startChar: number,
-        length: number,
-        message: string,
-        severity: vscode.DiagnosticSeverity,
-    ): vscode.Diagnostic {
-        const range = new vscode.Range(
-            new vscode.Position(line, startChar),
-            new vscode.Position(line, startChar + length),
-        );
-        return new vscode.Diagnostic(range, message, severity);
-    }
-
-    /**
-     * Clear diagnostics for a document
-     */
     public clearDiagnostics(document: vscode.TextDocument): void {
         this.diagnosticCollection.delete(document.uri);
     }
 
-    /**
-     * Dispose of the diagnostic collection
-     */
     public dispose(): void {
         this.diagnosticCollection.dispose();
     }
 }
 
 /**
- * Register the FPD diagnostics provider
+ * Check FPD documents when they are opened, when their editor becomes active
+ * and, after a pause in typing, when they change.
  */
 export function registerDiagnosticsProvider(
     context: vscode.ExtensionContext,
+    outputChannel?: vscode.OutputChannel,
 ): FpdDiagnosticsProvider {
-    const provider = new FpdDiagnosticsProvider();
+    const provider = new FpdDiagnosticsProvider(outputChannel);
 
-    // Validate active editor on activation
     if (vscode.window.activeTextEditor) {
         provider.validateDocument(vscode.window.activeTextEditor.document);
     }
 
-    // Validate on document open
     context.subscriptions.push(
         vscode.workspace.onDidOpenTextDocument((document) => {
             provider.validateDocument(document);
         }),
     );
 
-    // Validate on document change (with debouncing)
     let validationTimeout: NodeJS.Timeout | undefined;
     context.subscriptions.push(
         vscode.workspace.onDidChangeTextDocument((event) => {
+            // Changes of other documents (the output channel among them) must not
+            // put off the check of the FPD document that is being typed in.
+            if (event.document.languageId !== 'fpd') {
+                return;
+            }
             if (validationTimeout) {
                 clearTimeout(validationTimeout);
             }
             validationTimeout = setTimeout(() => {
+                validationTimeout = undefined;
                 provider.validateDocument(event.document);
-            }, 300); // 300ms debounce
+            }, VALIDATION_DELAY_MS);
         }),
     );
 
-    // Clean up debounce timeout on disposal
     context.subscriptions.push(
         new vscode.Disposable(() => {
             if (validationTimeout) {
@@ -531,14 +177,12 @@ export function registerDiagnosticsProvider(
         }),
     );
 
-    // Clear diagnostics when document is closed
     context.subscriptions.push(
         vscode.workspace.onDidCloseTextDocument((document) => {
             provider.clearDiagnostics(document);
         }),
     );
 
-    // Validate on editor change
     context.subscriptions.push(
         vscode.window.onDidChangeActiveTextEditor((editor) => {
             if (editor) {
@@ -547,7 +191,6 @@ export function registerDiagnosticsProvider(
         }),
     );
 
-    // Register for disposal
     context.subscriptions.push(provider);
 
     return provider;

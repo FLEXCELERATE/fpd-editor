@@ -53,6 +53,8 @@ system "Reactor" {
 
 - Required: `@startfpd` … `@endfpd`. `title "…"` (top level only). `// comment`.
 - Element: `<keyword> <ID> "Label"` — keywords `product`, `energy`, `information` (states), `process_operator`, `technical_resource`. IDs unique; declare before use.
+- ID: a letter or `_`, then letters, digits, `_`. Not a keyword and not `system_<n>` (`system_1`, …): those ids are reserved for the systems, using one is an error.
+- Label: a string on one line. Only two escapes: `\"` (quote) and `\\` (backslash); any other backslash is literal, so `"C:\temp"` is fine as written. Write a quote inside a label as `\"`.
 - `system "Name" { … }` = system boundary; several systems allowed.
 - State placement (states only): `@boundary`, `@boundary-top|-bottom|-left|-right`, `@internal`.
 - `layout { … }` (after an AutomationML import) pins positions and connection paths, e.g. `P1 100,25 50,50`. Don't write one yourself; when you delete or rename an element or connection, delete or rename its line there too. Remove the whole block to get the automatic layout back.

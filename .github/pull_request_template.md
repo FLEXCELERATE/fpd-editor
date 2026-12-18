@@ -5,8 +5,8 @@
 ## Affected packages
 
 - [ ] `@fpd-editor/core`
-- [ ] `@fpd-editor/backend`
-- [ ] `@fpd-editor/frontend`
+- [ ] `@fpd-editor/cli`
+- [ ] `fpd-editor-frontend`
 - [ ] `fpd-vscode-extension`
 - [ ] Tooling / CI
 

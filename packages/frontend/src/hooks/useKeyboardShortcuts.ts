@@ -1,4 +1,4 @@
-/** Hook that sets up global keyboard shortcuts for undo/redo and zoom operations. */
+/** Hook that sets up the keyboard shortcuts that work outside the text editor. */
 
 import { useEffect } from 'react';
 
@@ -20,22 +20,22 @@ export function useKeyboardShortcuts({
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             const key = e.key.toLowerCase();
-            const modifierKey = e.ctrlKey || e.metaKey; // Support both Ctrl (Windows/Linux) and Cmd (Mac)
+            // Ctrl on Windows and Linux, Cmd on macOS.
+            const modifierKey = e.ctrlKey || e.metaKey;
 
-            // When the Monaco editor is focused it owns undo/redo; those
-            // shortcuts are handled inside the editor instead.
+            // The text editor handles undo and redo itself while it has the focus.
             const activeEl = document.activeElement;
             const isEditorFocused = activeEl?.closest('.monaco-editor') != null;
 
-            // Ctrl/Cmd+±/0 are the browser's page-zoom shortcuts. Hijacking them
-            // globally is an accessibility problem, so diagram zoom only applies
-            // while focus is inside the diagram pane.
+            // Ctrl/Cmd with +, - and 0 zoom the page in every browser. Taking
+            // them over everywhere would be an accessibility problem, so they
+            // zoom the diagram only while the focus is in the diagram pane.
             const isDiagramFocused = activeEl?.closest('.split-pane__preview') != null;
 
             if (modifierKey && !isEditorFocused && key === 'z' && !e.shiftKey) {
                 e.preventDefault();
                 onUndo();
-            } else if (modifierKey && !isEditorFocused && e.shiftKey && key === 'z') {
+            } else if (modifierKey && !isEditorFocused && key === 'z' && e.shiftKey) {
                 e.preventDefault();
                 onRedo();
             } else if (modifierKey && isDiagramFocused && (key === '=' || key === '+')) {

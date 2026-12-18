@@ -36,10 +36,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         };
     }
 
-    /**
-     * Update state so the next render will show the fallback UI.
-     * This lifecycle is invoked after an error has been thrown by a descendant component.
-     */
     static getDerivedStateFromError(error: Error): ErrorBoundaryState {
         return {
             hasError: true,
@@ -47,10 +43,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         };
     }
 
-    /**
-     * Log error information for debugging.
-     * This lifecycle is invoked after an error has been thrown by a descendant component.
-     */
     componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
         const componentName = this.props.componentName || 'Component';
 
@@ -58,9 +50,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         console.error('[ErrorBoundary] Component stack:', errorInfo.componentStack);
     }
 
-    /**
-     * Reset the error boundary state to allow retry.
-     */
+    /** Render the children again; they may work this time. */
     resetError = (): void => {
         this.setState({
             hasError: false,
@@ -70,12 +60,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     render(): ReactNode {
         if (this.state.hasError && this.state.error) {
-            // If a custom fallback is provided, use it
             if (this.props.fallback) {
                 return this.props.fallback(this.state.error, this.resetError);
             }
 
-            // Default fallback UI
             const componentName = this.props.componentName || 'Component';
             return (
                 <div className="error-boundary">
