@@ -84,6 +84,7 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
 
         if (warnings.length > 0) {
             // The file is written, but without what the format cannot express.
+            // The XML and the AutomationML exporter say what that is.
             for (const w of warnings) outputChannel?.appendLine(`Export warning: ${w}`);
             vscode.window.showWarningMessage(
                 `Exported ${info.label}: ${path.basename(saveUri.fsPath)}, with ${warnings.length} warning(s). ${warnings.join(' ')}`,
@@ -95,7 +96,7 @@ async function exportDiagram(format: ExportFormat): Promise<void> {
         }
     } catch (error) {
         const raw = error instanceof Error ? error.message : String(error);
-        // Sanitize: strip file paths and internal details
+        // The message is shown to the user: no file paths in it.
         const msg = raw
             .replace(/\\\\[^\s:]+/g, '<path>') // UNC paths \\server\share
             .replace(/[A-Z]:\\[^\s:]+/gi, '<path>') // Windows paths C:\...
@@ -109,17 +110,14 @@ export function activate(context: vscode.ExtensionContext) {
     outputChannel.appendLine('FPD extension is now active');
     context.subscriptions.push(outputChannel);
 
-    // Initialize state manager (no backend server needed)
     stateManager = new StateManager(outputChannel);
 
-    // Register language features
     registerCompletionProvider(context);
-    registerDiagnosticsProvider(context);
+    registerDiagnosticsProvider(context, outputChannel);
 
     // AI skill: install command and update hint
     registerSkillInstaller(context, outputChannel);
 
-    // Command: Show Preview
     context.subscriptions.push(
         vscode.commands.registerCommand('fpd.preview.show', async () => {
             const activeEditor = vscode.window.activeTextEditor;
@@ -134,14 +132,13 @@ export function activate(context: vscode.ExtensionContext) {
         }),
     );
 
-    // Export commands
     for (const format of Object.keys(FORMAT_INFO) as ExportFormat[]) {
         context.subscriptions.push(
             vscode.commands.registerCommand(`fpd.export.${format}`, () => exportDiagram(format)),
         );
     }
 
-    // Auto-update preview on text change
+    // The setting is read once, at activation: changing it takes a window reload.
     const config = vscode.workspace.getConfiguration('fpd');
     const autoUpdate = config.get<boolean>('preview.autoUpdate', true);
     const updateDelay = config.get<number>('preview.updateDelay', 500);

@@ -147,18 +147,16 @@
     },
     "devDependencies": {
         "@fpd-editor/cli": "workspace:*",
+        "@fpd-editor/eslint-config": "workspace:*",
         "@fpd-editor/tsconfig": "workspace:*",
-        "@types/node": "^20.x",
+        "@types/node": "^22.0.0",
         "@types/vscode": "^1.85.0",
-        "@typescript-eslint/eslint-plugin": "^8.x",
-        "@typescript-eslint/parser": "^8.x",
-        "@vitest/coverage-v8": "^4.1.4",
-        "@vscode/test-electron": "^2.3.x",
-        "@vscode/vsce": "^2.22.0",
-        "esbuild": "^0.27.4",
-        "eslint": "^8.x",
+        "@vitest/coverage-v8": "^5.1.2",
+        "@vscode/vsce": "^4.1.1",
+        "esbuild": "^0.28.2",
+        "eslint": "^10.17.0",
         "typescript": "^5.3.x",
-        "vitest": "^4.1.2"
+        "vitest": "^5.1.2"
     },
     "dependencies": {
         "@fpd-editor/core": "workspace:*"

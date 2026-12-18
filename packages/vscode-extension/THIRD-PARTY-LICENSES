@@ -1,65 +1,55 @@
 Third-Party Software Licenses
 ==============================
 
-This file lists the licenses of third-party software included in this
-VS Code extension. All dependencies are licensed under the MIT License.
+This file lists the third-party software contained in this VS Code extension.
+The extension code (dist/extension.js) and the command line of the AI skill
+(skill/fpd/bin/fpd.mjs) are bundles; both contain the libraries below, and the
+class libraries named under "Embedded data".
 
 
-axios (1.13.5)
---------------
-Copyright (c) 2014-present Matt Zabriskie & Collaborators
-License: MIT
-https://github.com/axios/axios
-
-follow-redirects (1.15.11)
---------------------------
-Copyright 2014-present Olivier Lalonde, James Talmage, Ruben Verborgh
-License: MIT
-https://github.com/follow-redirects/follow-redirects
-
-form-data (4.0.5)
+Bundled libraries
 -----------------
-Copyright (c) 2012 Felix Geisendoerfer and contributors
-License: MIT
-https://github.com/form-data/form-data
 
-asynckit (0.4.0)
-----------------
-Copyright (c) 2016 Alex Indigo
+pdf-lib (1.17.1)
+Copyright (c) 2019 Andrew Dillon
 License: MIT
-https://github.com/alexindigo/asynckit
+https://github.com/Hopding/pdf-lib
 
-combined-stream (1.0.8)
------------------------
-Copyright (c) 2011 Debuggable Limited
+@pdf-lib/standard-fonts (1.0.0)
+Copyright (c) 2018 Andrew Dillon
 License: MIT
-https://github.com/felixge/node-combined-stream
+https://github.com/Hopding/standard-fonts
 
-delayed-stream (1.0.0)
-----------------------
-Copyright (c) 2011 Debuggable Limited
+@pdf-lib/upng (1.0.1)
+Copyright (c) 2017 Photopea
 License: MIT
-https://github.com/felixge/node-delayed-stream
+https://github.com/Hopding/upng
 
-proxy-from-env (1.1.0)
-----------------------
-Copyright (c) 2016-2018 Rob Wu
-License: MIT
-https://github.com/nicedreams/proxy-from-env
+pako (1.0.11)
+Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tuputcyn
+License: MIT AND Zlib
+https://github.com/nodeca/pako
+Its port of zlib (lib/zlib) is under the zlib license:
+(C) 1995-2013 Jean-loup Gailly and Mark Adler
+(C) 2014-2017 Vitaly Puzrin and Andrey Tupitsin
 
-mime-types (2.1.35)
-------------------
-Copyright (c) 2014 Jonathan Ong
-Copyright (c) 2015 Douglas Christopher Wilson
-License: MIT
-https://github.com/jshttp/mime-types
+tslib (1.14.1)
+Copyright (c) Microsoft Corporation.
+License: 0BSD
+https://github.com/microsoft/tslib
 
-mime-db (1.52.0)
-----------------
-Copyright (c) 2014 Jonathan Ong
-Copyright (c) 2015-2022 Douglas Christopher Wilson
+
+Embedded data
+-------------
+
+VDI_FPD Domain Library for AutomationML
+Copyright (c) 2026 Helmut-Schmidt-University - Institute of Automation
 License: MIT
-https://github.com/jshttp/mime-db
+https://github.com/hsu-aut/aml-graphical-description-languages
+The class libraries of VDI_FPD_DomainLibrary_v0.7.aml are embedded unchanged
+and written into every AutomationML export.
+Reference: H. Nabizada, R. Drath, F. Gehlhoff, A. Fay, "An AutomationML Domain
+Library for the Formalized Process Description", arXiv:2606.03691.
 
 
 ---
@@ -83,3 +73,40 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+---
+
+The zlib License
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+
+---
+
+BSD Zero Clause License (0BSD)
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.

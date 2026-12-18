@@ -1,107 +1,81 @@
-# Packaging & Publishing the FPD VS Code Extension
+# Packaging and Releasing the FPD VS Code Extension
 
-## Prerequisites
+## What is in the package
 
-- Node.js 20+
-- [pnpm](https://pnpm.io/) 10+
-- VS Code Extension Manager (`vsce`), included as devDependency
+The extension is bundled: esbuild writes its code together with `@fpd-editor/core` into
+`dist/extension.js`, and the build of `@fpd-editor/cli` writes the command line of the AI
+skill into `skill/fpd/bin/fpd.mjs`. Nothing is installed from npm at runtime.
 
-## Build
+| File                           | Purpose                                         |
+| ------------------------------ | ----------------------------------------------- |
+| `dist/extension.js`            | Bundled extension code (esbuild, minified)      |
+| `syntaxes/fpd.tmLanguage.json` | TextMate grammar for syntax highlighting        |
+| `language-configuration.json`  | Comments, brackets, auto-closing pairs, folding |
+| `media/preview.css`            | Stylesheet of the preview                       |
+| `images/icon.png`              | Extension icon                                  |
+| `skill/fpd/`                   | AI skill (`SKILL.md` and the bundled `fpd` CLI) |
+| `README.md`                    | Marketplace listing                             |
+| `CHANGELOG.md`                 | Version history, written by changesets          |
+| `LICENSE`                      | MIT License                                     |
+| `THIRD-PARTY-LICENSES`         | Licenses of what the two bundles contain        |
+| `package.json`                 | Extension manifest                              |
 
-The extension uses esbuild to bundle all source code (including `@fpd-editor/core`) into a single `dist/extension.js` file.
+`.vscodeignore` keeps everything else out.
+
+## Build a VSIX locally
+
+Requires Node.js 20+ and pnpm.
 
 ```bash
-# From the repository root:
-
-# 1. Install all dependencies
+# From the repository root
 pnpm install
 
-# 2. Build core and the CLI (extension dependencies; the CLI lands in skill/fpd/bin/)
+# Core and the CLI (the CLI lands in skill/fpd/bin/fpd.mjs)
 pnpm turbo build --filter=fpd-vscode-extension
 
-# 3. Package the extension as .vsix
 cd packages/vscode-extension
-npx vsce package --no-dependencies
+pnpm run package                                    # dist/extension.js, minified
+pnpm exec vsce package --no-dependencies --skip-license
 ```
 
-This generates `fpd-vscode-extension-<version>.vsix`.
+This writes `fpd-vscode-extension-<version>.vsix`. CI runs the last two commands on every
+pull request to verify that the package still builds.
 
-> **Why `--no-dependencies`?** The extension lives in a pnpm monorepo. `vsce` uses `npm` internally to check dependencies, which fails with pnpm workspace references. The `--no-dependencies` flag skips this check. All runtime code is bundled by esbuild, so no npm-installed dependencies are needed at runtime.
+- `--no-dependencies`: `vsce` asks `npm` for the dependencies, and `npm` cannot resolve the
+  `workspace:*` references of a pnpm workspace. All runtime code is in the bundles anyway.
+- `--skip-license`: the license file is called `LICENSE`, without an extension.
 
-## Install Locally
+Install it with `code --install-extension fpd-vscode-extension-<version>.vsix`, or in VS Code
+with "Extensions: Install from VSIX...".
 
-```bash
-code --install-extension fpd-vscode-extension-<version>.vsix
-```
+## Release
 
-Or in VS Code: `Ctrl+Shift+P` > "Extensions: Install from VSIX..."
+Releases are made by `.github/workflows/release.yml` on pushes to `main`. Nobody publishes
+from a local machine.
 
-## Publish to VS Code Marketplace
+1. A change that should be released comes with a changeset (`pnpm changeset`).
+2. On `main`, the changesets action opens the pull request "chore: version packages". It
+   raises the version in `package.json` and writes `CHANGELOG.md`; neither is edited by hand.
+3. When that pull request is merged, the workflow finds no tag `v<version>` yet, builds the
+   VSIX, creates the GitHub release with the VSIX attached, and publishes to the VS Code
+   Marketplace (trusted publishing through OIDC, no stored token) and, if `OVSX_PAT` is set,
+   to the Open VSX Registry.
 
-### One-time Setup
-
-1. Create a Personal Access Token (PAT) at https://dev.azure.com:
-    - **Organization**: "All accessible organizations"
-    - **Scopes**: Show all scopes > **Marketplace** > **Manage**
-2. Login:
-    ```bash
-    npx vsce login FLEXCELERATE
-    ```
-
-### Publish
-
-```bash
-# Bumps version, builds, and publishes in one step:
-npx vsce publish --no-dependencies
-
-# Or publish a specific version:
-npx vsce publish 0.3.1 --no-dependencies
-```
-
-`vsce publish` automatically runs the `vscode:prepublish` script, which triggers `esbuild --minify`.
-
-## Version Management
-
-Update version in `package.json` and `CHANGELOG.md` before publishing:
-
-```bash
-# Patch: 0.3.0 -> 0.3.1
-npx vsce publish patch --no-dependencies
-
-# Minor: 0.3.0 -> 0.4.0
-npx vsce publish minor --no-dependencies
-
-# Major: 0.3.0 -> 1.0.0
-npx vsce publish major --no-dependencies
-```
-
-## Files in the Package
-
-Included (see `.vscodeignore` for exclusions):
-
-| File                           | Purpose                                      |
-| ------------------------------ | -------------------------------------------- |
-| `dist/extension.js`            | Bundled extension code (esbuild, minified)   |
-| `syntaxes/fpd.tmLanguage.json` | TextMate grammar for syntax highlighting     |
-| `language-configuration.json`  | Language settings (comments, brackets, etc.) |
-| `media/preview.css`            | Webview preview stylesheet                   |
-| `images/`                      | Extension icon and file icon                 |
-| `skill/fpd/`                   | AI skill (`SKILL.md` + bundled `fpd` CLI)    |
-| `README.md`                    | Marketplace listing                          |
-| `CHANGELOG.md`                 | Version history                              |
-| `LICENSE.txt`                  | MIT License                                  |
-| `package.json`                 | Extension manifest                           |
+The tag and the Marketplace are checked separately, so a run that failed halfway can be
+started again and does only what is still missing.
 
 ## Troubleshooting
 
-### `npm error missing: ...` during packaging
+### `npm error missing: ...` while packaging
 
-This is expected in a pnpm monorepo. Use `--no-dependencies` flag.
+Expected in a pnpm workspace; pass `--no-dependencies`.
 
-### 401 error when publishing
+### The build cannot find `@fpd-editor/core`
 
-Your PAT is invalid or missing the **Marketplace Manage** scope. Regenerate it with **Organization: All accessible organizations** and scope **Marketplace > Manage**.
+Core has to be built first: `pnpm turbo build --filter=fpd-vscode-extension` builds it and
+the CLI.
 
-### Build fails: Cannot find `@fpd-editor/core`
+### `skill/fpd/bin/fpd.mjs` is missing from the VSIX
 
-Run `pnpm turbo build --filter=@fpd-editor/core` first to compile the core package.
+That file is generated by the build of `@fpd-editor/cli`; run the turbo build above before
+packaging.
