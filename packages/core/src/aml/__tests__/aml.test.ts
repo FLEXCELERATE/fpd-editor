@@ -1,3 +1,4 @@
+import { errorsOf, warningsOf } from '../../models/diagnostic';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +27,7 @@ function example(name: string): string {
 
 function toAml(source: string): string {
     const model = new FpdParser(source).parse();
-    expect(model.errors).toEqual([]);
+    expect(errorsOf(model)).toEqual([]);
     return exportAml(model, computeLayout(model), { now: NOW });
 }
 
@@ -280,7 +281,7 @@ describe('AutomationML export', () => {
             '@endfpd',
         ].join('\n');
         const original = new FpdParser(source).parse();
-        expect(original.errors).toEqual([]);
+        expect(errorsOf(original)).toEqual([]);
         const { xml, warnings } = buildAml(original, undefined, { now: NOW });
         expect(warnings).toEqual([]);
 
@@ -411,7 +412,7 @@ describe('AutomationML round trip', () => {
         it(`keeps ${name} through fpd -> aml -> fpd`, () => {
             const source = example(name);
             const imported = svc.importFile(svc.exportAml(source), 'export.aml');
-            expect(imported.model.errors).toEqual([]);
+            expect(errorsOf(imported.model)).toEqual([]);
             expect(shape(imported.source)).toEqual(shape(source));
         });
 
@@ -445,7 +446,7 @@ describe('AutomationML round trip', () => {
         let aml = svc.exportAml(source);
         for (let round = 0; round < 3; round++) {
             const next = svc.importFile(aml, 'x.aml');
-            expect(next.model.errors).toEqual([]);
+            expect(errorsOf(next.model)).toEqual([]);
             expect(flows(next.source).sort()).toEqual(flows(imported.source).sort());
             if (round > 0) {
                 expect(next.source).toBe(source);
@@ -481,7 +482,7 @@ describe('AutomationML import', () => {
 
         // The generated text is valid FPD and describes the same model.
         const reparsed = svc.parse(source);
-        expect(reparsed.model.errors).toEqual([]);
+        expect(errorsOf(reparsed.model)).toEqual([]);
         expect(reparsed.model.subProcesses?.map((sub) => sub.operatorId).sort()).toEqual(
             model.subProcesses?.map((sub) => sub.operatorId).sort(),
         );
@@ -588,7 +589,7 @@ describe('AutomationML import', () => {
         // The text holds all of it. (It numbers the connections in its own
         // order, block by block, so the two are compared as text.)
         const reparsed = svc.parse(source);
-        expect(reparsed.model.errors).toEqual([]);
+        expect(errorsOf(reparsed.model)).toEqual([]);
         expect(svc.exportText(source)).toBe(source);
         expect(reparsed.model.layout!.levels!['stp1'].elements).toEqual(level.elements);
         expect(Object.keys(reparsed.model.layout!.levels!['stp1'].connections)).toHaveLength(4);
@@ -624,7 +625,7 @@ describe('AutomationML import', () => {
         expect(Object.keys(model.layout!.levels!['O1'].elements)).toEqual([]);
         expect(model.layout!.levels!['O1'].systems['O1']).toBeDefined();
         const reparsed = svc.parse(source).model;
-        expect(reparsed.errors).toEqual([]);
+        expect(errorsOf(reparsed)).toEqual([]);
         expect(reparsed.subProcesses?.map((sub) => sub.operatorId)).toEqual(['O1']);
         expect(reparsed.layout).toEqual(model.layout);
     });
@@ -712,7 +713,7 @@ describe('AutomationML: what must not get lost or stuck', () => {
         const [main, sub] = model.systemLimits.map((s) => model.layout!.systems[s.id]);
         expect(main).toEqual({ x: 17.5, y: 110, width: 602.5, height: 1201 });
         expect(sub.x).toBeGreaterThan(main.x + main.width);
-        expect(svc.parse(source).model.errors).toEqual([]);
+        expect(errorsOf(svc.parse(source).model)).toEqual([]);
     });
 
     it('ends on a sub-process whose boundary state has a short name that is no identifier', () => {
@@ -734,8 +735,83 @@ describe('AutomationML: what must not get lost or stuck', () => {
         ]) {
             const { model, source } = importAml(shortNameOfCopy(shortName));
             expect(model.states.map((s) => s.id)).toContain(id);
-            expect(svc.parse(source).model.errors).toEqual([]);
+            expect(errorsOf(svc.parse(source).model)).toEqual([]);
         }
+    });
+
+    /** SIMPLE as AutomationML, with another short name for the state P1. */
+    const withShortName = (shortName: string): string => {
+        const aml = toAml(SIMPLE);
+        expect(aml.split('<Value>P1</Value>')).toHaveLength(2);
+        return aml.replace('<Value>P1</Value>', `<Value>${shortName}</Value>`);
+    };
+
+    it('does not take over a short name that the parser reserves for systems', () => {
+        // `system_1` is no id an element can have: every element gets a generated one.
+        const { model, source, warnings } = importAml(withShortName('system_1'));
+        expect(model.states.map((s) => s.id)).toEqual(['P1', 'P2', 'E1']);
+        expect(model.states[0].identification.shortName).toBe('system_1');
+        expect(model.processOperators.map((po) => po.id)).toEqual(['PO1']);
+        expect(warnings).toEqual([]);
+        const parsed = svc.parse(source).model;
+        expect(errorsOf(parsed)).toEqual([]);
+        expect(parsed.states.map((s) => s.id)).toEqual(['P1', 'P2', 'E1']);
+        expect(parsed.flows).toHaveLength(model.flows.length);
+    });
+
+    it('takes over short names that are properties of every object', () => {
+        for (const shortName of ['constructor', 'toString', '__proto__']) {
+            const { model, source, warnings } = importAml(withShortName(shortName));
+            expect(model.states.map((s) => s.id)).toEqual([shortName, 'P2', 'E1']);
+            expect(warnings).toEqual([]);
+            const parsed = svc.parse(source).model;
+            expect(errorsOf(parsed)).toEqual([]);
+            expect(parsed.states.map((s) => s.id)).toEqual([shortName, 'P2', 'E1']);
+            expect(parsed.flows.map((f) => `${f.sourceRef}>${f.targetRef}`)).toEqual(
+                model.flows.map((f) => `${f.sourceRef}>${f.targetRef}`),
+            );
+            // The drawing came along under these ids.
+            expect(model.layout?.elements[shortName]).toBeDefined();
+        }
+    });
+
+    it('does not build a reserved id for the copy of a state', () => {
+        // A sub-process called "1" whose boundary state has the short name
+        // "system": short name and process name together would give `system_1`.
+        const aml = withoutOperator(fixture('editor-loose-decomposition.aml'));
+        const copy = aml.indexOf('<Value>P7</Value>');
+        const renamed = (
+            aml.slice(0, copy) +
+            '<Value>system</Value>' +
+            aml.slice(copy + 17)
+        ).replace(/(<InternalElement Name=")O1("[^>]*FPD_Process")/, '$11$2');
+        const { model, source } = importAml(renamed);
+        expect(model.systemLimits.map((s) => s.label)).toEqual(['DosingModule_v01', '1']);
+        const ids = model.states.map((s) => s.id);
+        expect(ids).not.toContain('system_1');
+        expect(ids).toContain('system_1_2');
+        expect(errorsOf(svc.parse(source).model)).toEqual([]);
+    });
+
+    it('does not take a class called like a property of every object for a port or an element', () => {
+        const aml = toAml(SIMPLE)
+            .replace(
+                /RefBaseClassPath="VDI_FPD_InterfaceClassLib\/FPD_Flow(In|Out)"/g,
+                'RefBaseClassPath="Other/constructor"',
+            )
+            .replace(
+                'RefBaseSystemUnitPath="VDI_FPD_SystemUnitClassLib/FPD_TechnicalResource"',
+                'RefBaseSystemUnitPath="Other/toString"',
+            )
+            .replace('RefBaseRoleClassPath="VDI_FPD_RoleClassLib/FPD_TechnicalResource"', '');
+        const { model, warnings } = importAml(aml);
+        expect(model.flows).toEqual([]);
+        expect(model.technicalResources).toEqual([]);
+        // The usage has lost its resource; the flows are links of another model now.
+        expect(model.usages).toEqual([]);
+        expect(warnings).toEqual([
+            '1 link(s) to elements outside the process description were not imported',
+        ]);
     });
 
     const CROSS = wrap([
@@ -810,9 +886,9 @@ describe('AutomationML: what must not get lost or stuck', () => {
                 w.startsWith('Characteristics are not supported yet'),
             ),
         ).toBe(true);
-        for (const w of imported.importWarnings) expect(imported.model.warnings).toContain(w);
+        for (const w of imported.importWarnings) expect(warningsOf(imported.model)).toContain(w);
         // Parsing the generated text cannot find them again.
-        const reparsed = svc.parse(imported.source).model.warnings;
+        const reparsed = warningsOf(svc.parse(imported.source).model);
         for (const w of imported.importWarnings) expect(reparsed).not.toContain(w);
         expect(svc.importFile(SIMPLE, 'x.fpd').importWarnings).toEqual([]);
     });
@@ -829,7 +905,7 @@ describe('AutomationML: what must not get lost or stuck', () => {
             'PO1 <..> TR1',
         ]);
         const imported = svc.importFile(svc.exportAml(source), 'x.aml');
-        expect(imported.model.errors).toEqual([]);
+        expect(errorsOf(imported.model)).toEqual([]);
         expect(imported.model.systemLimits).toEqual([]);
         expect(imported.source).not.toContain('system "');
         expect(imported.model.states.map((s) => [s.id, s.systemId])).toEqual([
@@ -855,7 +931,7 @@ describe('AutomationML: what must not get lost or stuck', () => {
             'P0 --> P1',
         ]);
         const imported = svc.importFile(svc.exportAml(source), 'x.aml');
-        expect(imported.model.errors).toEqual([]);
+        expect(errorsOf(imported.model)).toEqual([]);
         expect(imported.model.systemLimits.map((s) => s.label)).toEqual(['A']);
         expect(imported.model.states.find((s) => s.id === 'P0')!.systemId).toBeUndefined();
         expect(imported.model.flows.map((f) => `${f.sourceRef}>${f.targetRef}`).sort()).toEqual([
@@ -1029,7 +1105,7 @@ describe('AutomationML: sub-processes', () => {
     it('brings a decomposed model back as it was', () => {
         const model = (source: string) => {
             const m = svc.parse(source).model;
-            expect(m.errors).toEqual([]);
+            expect(errorsOf(m)).toEqual([]);
             return {
                 title: m.title,
                 systems: m.systemLimits.map((s) => s.label),

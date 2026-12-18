@@ -12,9 +12,6 @@
  * the libraries of the new library file.
  */
 
-/** Version of the embedded VDI_FPD class libraries. */
-export const VDI_FPD_LIBRARY_VERSION = '1.2.0';
-
 // prettier-ignore
 export const VDI_FPD_LIBRARIES_XML = `  <InterfaceClassLib Name="VDI_FPD_InterfaceClassLib">
     <Description>Flow and usage port interfaces for the Formalized Process Description (FPD).</Description>

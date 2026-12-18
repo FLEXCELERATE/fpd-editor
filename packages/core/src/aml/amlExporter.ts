@@ -30,7 +30,7 @@
 import type {
     Bounds,
     Flow,
-    Identification,
+    LayoutPoint,
     ProcessOperator,
     State,
     SystemLimit,
@@ -39,196 +39,52 @@ import type {
 import type { ProcessModel } from '../models/processModel';
 import { boundaryStates, subProcessIds } from '../models/levels';
 import { computeLevelLayout, type DiagramLayout } from '../services/layout';
-import { computeRouting, type Point } from '../services/routing';
+import { computeRouting } from '../services/routing';
 import { escapeXml } from '../utils';
 import { uuidV5 } from './amlIds';
 import { VDI_FPD_LIBRARIES_XML } from './amlLibraries';
-
-// ---------------------------------------------------------------------------
-// Library paths
-// ---------------------------------------------------------------------------
-
-const BASE_ALIAS = 'AutomationMLBaseLibrariesAMLEd22_11_0';
-const BASE_ROLE = `${BASE_ALIAS}@AutomationMLBaseRoleClassLib/AutomationMLBaseRole`;
-const OBJECT_REFS = 'ObjectReferences@AutomationML_ObjectReferences_AttributeTypeLib';
-const DD = 'OMG_DD@OMG_DD_AttributeTypeLib';
-
-export const AML_EXTERNAL_REFERENCES: ReadonlyArray<{ path: string; alias: string }> = [
-    { path: 'AutomationML_Base_Libraries_AMLEd2_2.11.0.aml', alias: BASE_ALIAS },
-    {
-        path: 'AutomationML_ObjectReferences_AttributeTypeLib_AMLEd2_1.1.1-beta.aml',
-        alias: 'ObjectReferences',
-    },
-    { path: 'OMG_DD_AttributeTypeLib_v0.1.aml', alias: 'OMG_DD' },
-];
-
-/** OriginID of the documents this exporter writes. */
-export const AML_ORIGIN_ID = 'fpd-editor';
-
-/**
- * Attribute of our own on a state: its `@boundary…`/`@internal` annotation. The
- * VDI_FPD library has no place for it, and the bounds alone do not tell an
- * explicit placement from an automatic one.
- */
-export const PLACEMENT_ATTRIBUTE = 'FPDEditor_Placement';
-
-/**
- * Attribute of our own on a state that refers to another (`refObj`): the flow
- * the reference stands for. `refObj` says that two states are the same object,
- * not which way it goes, and a reference has no port to carry a path. The value
- * is `incoming` or `outgoing` as seen from this state. `Order` is the flow's
- * place among the flows between systems; `Type` is its kind where it is a
- * parallel or an alternative flow; the points of the drawn line follow as
- * `Point_n`, from the flow's source to its target.
- */
-export const CROSS_FLOW_ATTRIBUTE = 'FPDEditor_Flow';
-
-/**
- * Attribute of our own on the process that collects the elements standing
- * outside every system. AutomationML needs a process around them; the FPD text
- * has none, and the import must not turn that process into a system.
- */
-export const NO_SYSTEM_ATTRIBUTE = 'FPDEditor_NoSystem';
-
-const SUC = 'VDI_FPD_SystemUnitClassLib';
-const ROLE = 'VDI_FPD_RoleClassLib';
-const IFACE = 'VDI_FPD_InterfaceClassLib';
-const IDENTIFICATION_TYPE = 'VDI_FPD_AttributeTypeLib/FPD_Identification';
-
-const STATE_CLASS: Record<string, string> = {
-    product: 'FPD_Product',
-    energy: 'FPD_Energy',
-    information: 'FPD_Information',
-};
-
-/** Port class names per connection kind: where it leaves and where it arrives. */
-const PORTS: Record<string, { out: string; in: string }> = {
-    flow: { out: 'FPD_FlowOut', in: 'FPD_FlowIn' },
-    parallelFlow: { out: 'FPD_ParallelFlowOut', in: 'FPD_ParallelFlowIn' },
-    alternativeFlow: { out: 'FPD_AlternativeFlowOut', in: 'FPD_AlternativeFlowIn' },
-    usage: { out: 'FPD_Usage', in: 'FPD_Usage' },
-};
-
-/** Distance of a process's content from the origin of its own coordinate space. */
-
-// ---------------------------------------------------------------------------
-// XML tree
-// ---------------------------------------------------------------------------
-
-interface Node {
-    tag: string;
-    attrs: Array<[string, string | undefined]>;
-    children: Node[];
-    text?: string;
-}
-
-function node(
-    tag: string,
-    attrs: Array<[string, string | undefined]>,
-    children: Node[] = [],
-): Node {
-    return { tag, attrs, children };
-}
-
-function serialize(n: Node, indent: string, out: string[]): void {
-    const attrs = n.attrs
-        .filter(([, v]) => v !== undefined)
-        .map(([k, v]) => ` ${k}="${escapeXml(v!)}"`)
-        .join('');
-    if (n.text !== undefined) {
-        out.push(`${indent}<${n.tag}${attrs}>${escapeXml(n.text)}</${n.tag}>`);
-    } else if (n.children.length === 0) {
-        out.push(`${indent}<${n.tag}${attrs} />`);
-    } else {
-        out.push(`${indent}<${n.tag}${attrs}>`);
-        for (const child of n.children) {
-            serialize(child, indent + '  ', out);
-        }
-        out.push(`${indent}</${n.tag}>`);
-    }
-}
-
-/** A CAEX attribute; `value` and `children` are both optional. */
-function attribute(
-    name: string,
-    dataType: string,
-    refType?: string,
-    value?: string,
-    children: Node[] = [],
-): Node {
-    const n = node(
-        'Attribute',
-        [
-            ['Name', name],
-            ['AttributeDataType', dataType],
-            ['RefAttributeType', refType],
-        ],
-        [],
-    );
-    if (value !== undefined && value !== '') {
-        n.children.push({ tag: 'Value', attrs: [], children: [], text: value });
-    }
-    n.children.push(...children);
-    return n;
-}
-
-/** Coordinates with at most two decimals and no trailing zeros. */
-function num(value: number): string {
-    return String(Math.round(value * 100) / 100);
-}
-
-function double(name: string, value: number | undefined): Node {
-    return attribute(name, 'xs:double', undefined, value === undefined ? undefined : num(value));
-}
-
-function point(name: string, p: Point | undefined): Node {
-    return attribute(name, 'xs:string', `${DD}/DD_Point`, undefined, [
-        double('x', p?.[0]),
-        double('y', p?.[1]),
-    ]);
-}
-
-function identification(
-    ident: Identification | undefined,
-    uniqueIdent: string,
-    longName: string,
-    shortName: string,
-): Node {
-    const text = (name: string, value: string | undefined): Node =>
-        attribute(name, 'xs:string', undefined, value);
-    return attribute('Identification', 'xs:string', IDENTIFICATION_TYPE, undefined, [
-        text('uniqueIdent', uniqueIdent),
-        text('longName', longName),
-        text('shortName', shortName),
-        text('versionNumber', ident?.versionNumber ?? '1.0'),
-        text('revisionNumber', ident?.revisionNumber ?? '0'),
-    ]);
-}
-
-function viewInformation(b: Bounds | undefined): Node {
-    return attribute('ViewInformation', 'xs:string', `${DD}/DD_Bounds`, undefined, [
-        point('position', b ? [b.x, b.y] : undefined),
-        double('width', b?.width),
-        double('height', b?.height),
-    ]);
-}
-
-function reference(name: string, refKind: string, target?: string): Node {
-    return attribute(name, 'xs:IDREF', `${OBJECT_REFS}/${refKind}`, target);
-}
-
-function roles(...paths: string[]): Node[] {
-    return paths.map((p) => node('RoleRequirements', [['RefBaseRoleClassPath', p]]));
-}
-
-/** Names of InternalElements and links are single-line in CAEX tools. */
-function oneLine(text: string): string {
-    return text.replace(/\s+/g, ' ').trim();
-}
-
-// ---------------------------------------------------------------------------
-// Export
-// ---------------------------------------------------------------------------
+import {
+    BASE_ROLE,
+    CHARACTERISTICS,
+    CROSS_FLOW_ATTRIBUTE,
+    CROSS_FLOW_INCOMING,
+    CROSS_FLOW_ORDER,
+    CROSS_FLOW_OUTGOING,
+    CROSS_FLOW_POINT_PREFIX,
+    CROSS_FLOW_TYPE,
+    EXTERNAL_REFERENCES,
+    INTERFACE_LIB,
+    NO_SYSTEM_ATTRIBUTE,
+    ORIGIN_ID,
+    PLACEMENT_ATTRIBUTE,
+    PORT_CLASSES,
+    PORT_COORDINATE,
+    PROCESS_CLASS,
+    PROCESS_OPERATOR_CLASS,
+    REF_OBJ,
+    REF_PROCESS,
+    ROLE_LIB,
+    STATE_CLASSES,
+    SYSTEM_LIMIT_CLASS,
+    SYSTEM_UNIT_LIB,
+    TECHNICAL_RESOURCE_CLASS,
+    WAYPOINT_PREFIX,
+    type ConnectionKind,
+} from './amlVocabulary';
+import {
+    type Node,
+    attribute,
+    identification,
+    node,
+    oneLine,
+    point,
+    reference,
+    roles,
+    serialize,
+    textNode,
+    viewInformation,
+    waypoint,
+} from './caexWriter';
 
 export interface AmlExportOptions {
     /** Written as LastWritingDateTime; defaults to the current time. */
@@ -245,17 +101,741 @@ export interface AmlExportResult {
 
 type AnyElement = State | ProcessOperator | TechnicalResource;
 
+/**
+ * A level is a system, a sub-process (named by the id of the operator it
+ * details), or undefined for what stands outside every system.
+ */
+type Level = string | undefined;
+
+/** A flow or usage inside one process: a link between two ports. */
 interface Connection {
     id: string;
-    kind: string;
+    kind: ConnectionKind;
     sourceId: string;
     targetId: string;
 }
 
-interface Port {
-    node: Node;
-    id: string;
+/** A flow between two systems, as the state that refers to the other end carries it. */
+interface CrossFlow {
+    flow: Flow;
+    /** Whether the referring state is the flow's source. */
+    outgoing: boolean;
+    /** Place of the flow among the flows between systems, from 1. */
+    order: number;
 }
+
+/** One FPD_Process to write. */
+interface ProcessDef {
+    level: Level;
+    /** The system limit of the model; a sub-process and the process around loose elements have none. */
+    limit: SystemLimit | undefined;
+    name: string;
+    /** The operator a sub-process details. */
+    details?: ProcessOperator;
+}
+
+/** A process with a hierarchy of its own, and the sub-processes filed under it. */
+interface HierarchyDef {
+    process: ProcessDef;
+    /** Sub-processes of the operators of the process, each followed by its own. */
+    subProcesses: ProcessDef[];
+}
+
+/** What the steps after the collecting ones need to write a process. */
+interface ExportContext {
+    ids: Guids;
+    levels: Levels;
+    connections: ReadonlyMap<Level, Connection[]>;
+    /** Referring state id -> the flow between systems its refObj stands for. */
+    crossFlows: ReadonlyMap<string, CrossFlow>;
+    geometry: Geometry;
+}
+
+// ---------------------------------------------------------------------------
+// Ids
+// ---------------------------------------------------------------------------
+
+/**
+ * The GUIDs of a document. Each is derived from the document title and what it
+ * names, so the same document gives the same file on every export.
+ */
+class Guids {
+    constructor(private readonly title: string) {}
+
+    private guid(...parts: string[]): string {
+        return uuidV5([this.title, ...parts].join('\n'));
+    }
+
+    /** An element where it is declared. */
+    element(id: string): string {
+        return this.guid('element', id);
+    }
+
+    /** The copy of a state in the sub-process of `operatorId`. */
+    copy(stateId: string, operatorId: string): string {
+        return this.guid('element', stateId, 'in', operatorId);
+    }
+
+    subProcess(operatorId: string): string {
+        return this.guid('subProcess', operatorId);
+    }
+
+    process(proc: ProcessDef): string {
+        return proc.details
+            ? this.subProcess(proc.details.id)
+            : this.guid('process', proc.level ?? '');
+    }
+
+    systemLimit(proc: ProcessDef): string {
+        return proc.details
+            ? this.guid('systemLimit', 'subProcess', proc.details.id)
+            : this.guid('systemLimit', proc.level ?? '');
+    }
+
+    hierarchy(level: Level): string {
+        return this.guid('hierarchy', level ?? '');
+    }
+
+    port(connectionId: string, end: 'out' | 'in'): string {
+        return this.guid('port', connectionId, end);
+    }
+
+    link(connectionId: string): string {
+        return this.guid('link', connectionId);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Step 1: where each element stands
+// ---------------------------------------------------------------------------
+
+/** The elements of the model, the level each is declared on, and the copies in sub-processes. */
+class Levels {
+    /** Ids of the operators that have a sub-process. */
+    readonly subProcesses: Set<string>;
+    readonly elements: AnyElement[];
+    private readonly knownSystems: Set<string>;
+    private readonly elementById: Map<string, AnyElement>;
+    private readonly stateIds: Set<string>;
+    private readonly operatorIds: Set<string>;
+    private readonly declaredOn: Map<string, Level>;
+    /** Operator id -> the states of an outer level its sub-process uses. */
+    private readonly borrowed = new Map<string, State[]>();
+
+    constructor(
+        model: ProcessModel,
+        private readonly ids: Guids,
+    ) {
+        this.subProcesses = subProcessIds(model);
+        this.knownSystems = new Set(model.systemLimits.map((sl) => sl.id));
+        this.elements = [...model.states, ...model.processOperators, ...model.technicalResources];
+        this.elementById = new Map(this.elements.map((el) => [el.id, el]));
+        this.stateIds = new Set(model.states.map((s) => s.id));
+        this.operatorIds = new Set(model.processOperators.map((po) => po.id));
+        this.declaredOn = new Map(this.elements.map((el) => [el.id, this.levelOf(el)]));
+        for (const operatorId of this.subProcesses) {
+            this.borrowed.set(operatorId, boundaryStates(model, operatorId));
+        }
+    }
+
+    /** The level an element is declared on; undefined where its system is not known. */
+    levelOf(el: { systemId?: string }): Level {
+        return el.systemId !== undefined &&
+            (this.knownSystems.has(el.systemId) || this.subProcesses.has(el.systemId))
+            ? el.systemId
+            : undefined;
+    }
+
+    levelOfId(id: string): Level {
+        return this.declaredOn.get(id);
+    }
+
+    has(id: string): boolean {
+        return this.elementById.has(id);
+    }
+
+    labelOf(id: string): string {
+        return this.elementById.get(id)!.label;
+    }
+
+    isState(id: string): boolean {
+        return this.stateIds.has(id);
+    }
+
+    isOperator(id: string): boolean {
+        return this.operatorIds.has(id);
+    }
+
+    /** The states of an outer level that the sub-process of `operatorId` uses. */
+    borrowedBy(operatorId: string): State[] {
+        return this.borrowed.get(operatorId) ?? [];
+    }
+
+    private isCopiedInto(stateId: string, level: Level): boolean {
+        return level !== undefined && this.borrowedBy(level).some((s) => s.id === stateId);
+    }
+
+    /** Whether an element stands on a level: declared there, or copied into it. */
+    standsOn(id: string, level: Level): boolean {
+        return this.declaredOn.get(id) === level || this.isCopiedInto(id, level);
+    }
+
+    /** The AutomationML id of an element as it stands on a level. */
+    idOn(id: string, level: Level): string {
+        return this.isCopiedInto(id, level) ? this.ids.copy(id, level!) : this.ids.element(id);
+    }
+
+    /**
+     * What a copy on `level` is a view of: the same state on the nearest outer
+     * level that has it, a copy itself where that level is a sub-process too.
+     */
+    viewedBy(stateId: string, level: string): string {
+        const seen = new Set<string>([level]);
+        // The level around a sub-process is the one its operator is declared on.
+        let outer = this.declaredOn.get(level);
+        while (outer !== undefined && this.subProcesses.has(outer) && !seen.has(outer)) {
+            if (this.standsOn(stateId, outer)) {
+                return this.idOn(stateId, outer);
+            }
+            seen.add(outer);
+            outer = this.declaredOn.get(outer);
+        }
+        return this.ids.element(stateId);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Step 2: connections, inside a process or between two systems
+// ---------------------------------------------------------------------------
+
+interface SortedConnections {
+    byLevel: Map<Level, Connection[]>;
+    crossFlows: Map<string, CrossFlow>;
+}
+
+function addConnection(sorted: SortedConnections, level: Level, connection: Connection): void {
+    const list = sorted.byLevel.get(level);
+    if (list) list.push(connection);
+    else sorted.byLevel.set(level, [connection]);
+}
+
+function describeFlow(f: Flow): string {
+    return `'${f.sourceRef}' to '${f.targetRef}'`;
+}
+
+function connectionOf(flow: Flow): Connection {
+    return {
+        id: flow.id,
+        kind: flow.flowType || 'flow',
+        sourceId: flow.sourceRef,
+        targetId: flow.targetRef,
+    };
+}
+
+/**
+ * Note a flow between two states of different systems as a reference between
+ * them. The receiving state refers to the one it receives. Where it already
+ * refers elsewhere, the giving state refers to the receiving one.
+ */
+function addCrossFlow(crossFlows: Map<string, CrossFlow>, flow: Flow, warnings: string[]): void {
+    if (!crossFlows.has(flow.targetRef)) {
+        crossFlows.set(flow.targetRef, { flow, outgoing: false, order: crossFlows.size + 1 });
+    } else if (!crossFlows.has(flow.sourceRef)) {
+        crossFlows.set(flow.sourceRef, { flow, outgoing: true, order: crossFlows.size + 1 });
+    } else {
+        warnings.push(
+            `Flow ${describeFlow(flow)} is not exported: both states already refer to ` +
+                `a state of another system, and AutomationML allows one such reference`,
+        );
+    }
+}
+
+function sortFlow(flow: Flow, levels: Levels, sorted: SortedConnections, warnings: string[]): void {
+    if (!levels.has(flow.sourceRef) || !levels.has(flow.targetRef)) {
+        return;
+    }
+    if (flow.systemId !== undefined && levels.subProcesses.has(flow.systemId)) {
+        // A connection of a sub-process: between what is declared in it and
+        // the states of the outer level, which stand in it as copies.
+        const level = flow.systemId;
+        if (levels.standsOn(flow.sourceRef, level) && levels.standsOn(flow.targetRef, level)) {
+            addConnection(sorted, level, connectionOf(flow));
+        } else {
+            warnings.push(
+                `Flow ${describeFlow(flow)} is not exported: the sub-process of '${level}' ` +
+                    `can only use its own elements and states of the outer level`,
+            );
+        }
+        return;
+    }
+    const sourceLevel = levels.levelOfId(flow.sourceRef);
+    if (sourceLevel === levels.levelOfId(flow.targetRef)) {
+        addConnection(sorted, sourceLevel, connectionOf(flow));
+    } else if (levels.isState(flow.sourceRef) && levels.isState(flow.targetRef)) {
+        addCrossFlow(sorted.crossFlows, flow, warnings);
+    } else {
+        warnings.push(
+            `Flow ${describeFlow(flow)} is not exported: AutomationML connects two systems ` +
+                `only through states`,
+        );
+    }
+}
+
+/**
+ * Sort the flows and usages of the model by the process whose links they
+ * become. A flow between two systems becomes a reference instead. What
+ * AutomationML cannot express is reported in `warnings`.
+ */
+function sortConnections(
+    model: ProcessModel,
+    levels: Levels,
+    warnings: string[],
+): SortedConnections {
+    const sorted: SortedConnections = { byLevel: new Map(), crossFlows: new Map() };
+    for (const flow of model.flows) {
+        sortFlow(flow, levels, sorted, warnings);
+    }
+    for (const usage of model.usages) {
+        const po = usage.processOperatorRef;
+        const tr = usage.technicalResourceRef;
+        if (!levels.has(po) || !levels.has(tr)) {
+            continue;
+        }
+        if (levels.levelOfId(po) !== levels.levelOfId(tr)) {
+            warnings.push(`Usage '${po}' to '${tr}' is not exported: it crosses two systems`);
+            continue;
+        }
+        // The process operator is side A by convention, however it was written.
+        const operatorFirst = levels.isOperator(po) || !levels.isOperator(tr);
+        addConnection(sorted, levels.levelOfId(po), {
+            id: usage.id,
+            kind: 'usage',
+            sourceId: operatorFirst ? po : tr,
+            targetId: operatorFirst ? tr : po,
+        });
+    }
+    return sorted;
+}
+
+// ---------------------------------------------------------------------------
+// Step 3: geometry
+// ---------------------------------------------------------------------------
+
+/**
+ * Where everything is drawn. The top level is one drawing; every sub-process is
+ * a drawing of its own, in which the states of the outer level have a place of
+ * their own too.
+ */
+class Geometry {
+    private readonly elementBounds = new Map<string, Bounds>();
+    /** A drawing without systems has one frame around everything, without an id. */
+    private readonly systemBounds = new Map<Level, Bounds>();
+    private readonly paths = new Map<string, LayoutPoint[]>();
+
+    constructor(private readonly subProcesses: ReadonlySet<string>) {}
+
+    private key(elementId: string, level: Level): string {
+        return level !== undefined && this.subProcesses.has(level)
+            ? `${level}\n${elementId}`
+            : elementId;
+    }
+
+    /** Take over a drawing: that of the sub-process `level`, or the top level's. */
+    take(drawing: DiagramLayout, level?: string): void {
+        for (const el of drawing.elements) {
+            this.elementBounds.set(this.key(el.id, level), {
+                x: el.x,
+                y: el.y,
+                width: el.width,
+                height: el.height,
+            });
+        }
+        for (const sl of drawing.systemLimits) {
+            this.systemBounds.set(sl.id, { x: sl.x, y: sl.y, width: sl.width, height: sl.height });
+        }
+        for (const routed of computeRouting(drawing.elements, drawing.connections)) {
+            if (routed.points.length >= 2) {
+                this.paths.set(routed.conn.id, routed.points);
+            }
+        }
+    }
+
+    boundsOf(elementId: string, level: Level): Bounds | undefined {
+        return this.elementBounds.get(this.key(elementId, level));
+    }
+
+    limitOf(level: Level): Bounds | undefined {
+        return this.systemBounds.get(level);
+    }
+
+    pathOf(connectionId: string): LayoutPoint[] | undefined {
+        return this.paths.get(connectionId);
+    }
+}
+
+/** Without a diagram the file carries no geometry at all. */
+function collectGeometry(
+    model: ProcessModel,
+    diagram: DiagramLayout | undefined,
+    subProcesses: ReadonlySet<string>,
+): Geometry {
+    const geometry = new Geometry(subProcesses);
+    if (diagram) {
+        geometry.take(diagram);
+        for (const operatorId of subProcesses) {
+            const drawing = computeLevelLayout(model, operatorId);
+            if (drawing) geometry.take(drawing, operatorId);
+        }
+    }
+    return geometry;
+}
+
+// ---------------------------------------------------------------------------
+// Step 4: the processes to write
+// ---------------------------------------------------------------------------
+
+/** The sub-processes of the operators declared on `level`, each followed by its own. */
+function subProcessesOf(
+    model: ProcessModel,
+    levels: Levels,
+    level: Level,
+    seen: ReadonlySet<string> = new Set(),
+): ProcessDef[] {
+    const found: ProcessDef[] = [];
+    for (const po of model.processOperators) {
+        if (!levels.subProcesses.has(po.id) || levels.levelOf(po) !== level || seen.has(po.id)) {
+            continue;
+        }
+        found.push(
+            { level: po.id, limit: undefined, name: oneLine(po.label) || po.id, details: po },
+            ...subProcessesOf(model, levels, po.id, new Set([...seen, po.id])),
+        );
+    }
+    return found;
+}
+
+/** One process per system, plus one for the elements outside every system. */
+function listProcesses(model: ProcessModel, levels: Levels, title: string): HierarchyDef[] {
+    const hierarchies: HierarchyDef[] = model.systemLimits.map((sl) => ({
+        process: { level: sl.id, limit: sl, name: oneLine(sl.label) || 'Process' },
+        subProcesses: subProcessesOf(model, levels, sl.id),
+    }));
+    const looseElements = levels.elements.some((el) => levels.levelOf(el) === undefined);
+    if (looseElements || hierarchies.length === 0) {
+        hierarchies.push({
+            process: { level: undefined, limit: undefined, name: oneLine(title) },
+            subProcesses: subProcessesOf(model, levels, undefined),
+        });
+    }
+    return hierarchies;
+}
+
+// ---------------------------------------------------------------------------
+// Step 5: ports and links of a process
+// ---------------------------------------------------------------------------
+
+/** The ports of the elements of one process: one per connection end. */
+class Ports {
+    private readonly byElement = new Map<string, Node[]>();
+    /** Ports per element and class, to number their names. */
+    private readonly counts = new Map<string, number>();
+
+    constructor(private readonly ids: Guids) {}
+
+    /** Add a port to an element and return its id. */
+    add(
+        elementId: string,
+        className: string,
+        connectionId: string,
+        end: 'out' | 'in',
+        children: Node[],
+    ): string {
+        const key = `${elementId}\n${className}`;
+        const count = (this.counts.get(key) ?? 0) + 1;
+        this.counts.set(key, count);
+        const id = this.ids.port(connectionId, end);
+        const portNode = node(
+            'ExternalInterface',
+            [
+                ['Name', count === 1 ? className : `${className}_${count}`],
+                ['ID', id],
+                ['RefBaseClassPath', `${INTERFACE_LIB}/${className}`],
+            ],
+            children,
+        );
+        const list = this.byElement.get(elementId);
+        if (list) list.push(portNode);
+        else this.byElement.set(elementId, [portNode]);
+        return id;
+    }
+
+    of(elementId: string): Node[] {
+        return this.byElement.get(elementId) ?? [];
+    }
+}
+
+/** The InternalLink of a connection; its two ports are added to `ports`. */
+function linkNode(c: Connection, ports: Ports, ctx: ExportContext): Node {
+    const classes = PORT_CLASSES.get(c.kind) ?? PORT_CLASSES.get('flow')!;
+    const path = ctx.geometry.pathOf(c.id);
+    // The port the connection leaves from carries the points between its ends.
+    const out = ports.add(c.sourceId, classes.out, c.id, 'out', [
+        point(PORT_COORDINATE, path?.[0]),
+        ...(path ?? []).slice(1, -1).map((p, i) => waypoint(`${WAYPOINT_PREFIX}${i + 1}`, p)),
+    ]);
+    const into = ports.add(c.targetId, classes.in, c.id, 'in', [
+        point(PORT_COORDINATE, path?.[path.length - 1]),
+    ]);
+    const sourceName = oneLine(ctx.levels.labelOf(c.sourceId)).replace(/ /g, '');
+    const targetName = oneLine(ctx.levels.labelOf(c.targetId)).replace(/ /g, '');
+    return node('InternalLink', [
+        ['RefPartnerSideA', out],
+        ['RefPartnerSideB', into],
+        ['Name', `${sourceName}${c.kind === 'usage' ? '_uses_' : '_to_'}${targetName}`],
+        ['ID', ctx.ids.link(c.id)],
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// Step 6: elements of a process
+// ---------------------------------------------------------------------------
+
+function internalElement(name: string, id: string, className: string, children: Node[]): Node {
+    return node(
+        'InternalElement',
+        [
+            ['Name', name],
+            ['ID', id],
+            ['RefBaseSystemUnitPath', `${SYSTEM_UNIT_LIB}/${className}`],
+        ],
+        children,
+    );
+}
+
+function systemLimitNode(proc: ProcessDef, ctx: ExportContext): Node {
+    const id = ctx.ids.systemLimit(proc);
+    const name = proc.limit ? oneLine(proc.limit.label) || proc.name : proc.name;
+    return internalElement(`SystemLimit_${proc.name.replace(/ /g, '')}`, id, SYSTEM_LIMIT_CLASS, [
+        identification(proc.limit?.identification, id, name, name),
+        viewInformation(ctx.geometry.limitOf(proc.level)),
+        ...roles(`${ROLE_LIB}/${SYSTEM_LIMIT_CLASS}`),
+    ]);
+}
+
+/** The note on a referring state about the flow its reference stands for. */
+function crossFlowAttribute(cross: CrossFlow, geometry: Geometry): Node {
+    const { flow } = cross;
+    return attribute(
+        CROSS_FLOW_ATTRIBUTE,
+        'xs:string',
+        undefined,
+        cross.outgoing ? CROSS_FLOW_OUTGOING : CROSS_FLOW_INCOMING,
+        [
+            attribute(CROSS_FLOW_ORDER, 'xs:int', undefined, String(cross.order)),
+            ...(flow.flowType && flow.flowType !== 'flow'
+                ? [attribute(CROSS_FLOW_TYPE, 'xs:string', undefined, flow.flowType)]
+                : []),
+            ...(geometry.pathOf(flow.id) ?? []).map((p, i) =>
+                waypoint(`${CROSS_FLOW_POINT_PREFIX}${i + 1}`, p),
+            ),
+        ],
+    );
+}
+
+/** What an element has besides identification, view and ports, by its kind. */
+interface ElementParts {
+    className: string;
+    attributes: Node[];
+    roles: Node[];
+}
+
+/**
+ * A copy is a view of the state on the outer level. Where it is declared, a
+ * state says how it is placed and refers to the state that a flow between
+ * systems joins it with.
+ */
+function stateParts(state: State, level: Level, isCopy: boolean, ctx: ExportContext): ElementParts {
+    const className = STATE_CLASSES.get(state.stateType) ?? STATE_CLASSES.get('product')!;
+    const attributes: Node[] = [];
+    const cross = isCopy ? undefined : ctx.crossFlows.get(state.id);
+    const otherEnd = cross
+        ? cross.outgoing
+            ? cross.flow.targetRef
+            : cross.flow.sourceRef
+        : undefined;
+    if (state.placement !== undefined && !isCopy) {
+        attributes.push(attribute(PLACEMENT_ATTRIBUTE, 'xs:string', undefined, state.placement));
+    }
+    attributes.push(
+        reference(
+            REF_OBJ,
+            'refBaseObj',
+            isCopy
+                ? ctx.levels.viewedBy(state.id, level!)
+                : otherEnd !== undefined
+                  ? ctx.ids.element(otherEnd)
+                  : undefined,
+        ),
+    );
+    if (cross) {
+        attributes.push(crossFlowAttribute(cross, ctx.geometry));
+    }
+    return {
+        className,
+        attributes,
+        roles:
+            className === STATE_CLASSES.get('product')
+                ? roles(`${ROLE_LIB}/${className}`, `${BASE_ROLE}/Product`)
+                : roles(`${ROLE_LIB}/${className}`),
+    };
+}
+
+function partsOf(el: AnyElement, level: Level, isCopy: boolean, ctx: ExportContext): ElementParts {
+    if (ctx.levels.isState(el.id)) {
+        return stateParts(el as State, level, isCopy, ctx);
+    }
+    if (ctx.levels.isOperator(el.id)) {
+        return {
+            className: PROCESS_OPERATOR_CLASS,
+            attributes: [
+                reference(
+                    REF_PROCESS,
+                    'refDetailObj',
+                    ctx.levels.subProcesses.has(el.id) ? ctx.ids.subProcess(el.id) : undefined,
+                ),
+            ],
+            roles: roles(`${ROLE_LIB}/${PROCESS_OPERATOR_CLASS}`, `${BASE_ROLE}/Process`),
+        };
+    }
+    return {
+        className: TECHNICAL_RESOURCE_CLASS,
+        attributes: [],
+        roles: roles(`${ROLE_LIB}/${TECHNICAL_RESOURCE_CLASS}`, `${BASE_ROLE}/Resource`),
+    };
+}
+
+function elementNode(
+    el: AnyElement,
+    level: Level,
+    isCopy: boolean,
+    ports: Ports,
+    ctx: ExportContext,
+): Node {
+    const id = ctx.levels.idOn(el.id, level);
+    const name = oneLine(el.label) || el.id;
+    const parts = partsOf(el, level, isCopy, ctx);
+    return internalElement(name, id, parts.className, [
+        identification(el.identification, id, name, el.identification.shortName ?? el.id),
+        attribute(CHARACTERISTICS, 'xs:string'),
+        viewInformation(ctx.geometry.boundsOf(el.id, level)),
+        ...parts.attributes,
+        ...ports.of(el.id),
+        ...parts.roles,
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// Step 7: processes, hierarchies and the document
+// ---------------------------------------------------------------------------
+
+function processNode(proc: ProcessDef, ctx: ExportContext): Node {
+    const level = proc.level;
+    // The links come first: they give the elements their ports.
+    const ports = new Ports(ctx.ids);
+    const links = (ctx.connections.get(level) ?? []).map((c) => linkNode(c, ports, ctx));
+
+    const children: Node[] = [
+        reference(
+            REF_OBJ,
+            'refAbstractObj',
+            proc.details ? ctx.ids.element(proc.details.id) : undefined,
+        ),
+    ];
+    if (proc.limit === undefined && !proc.details) {
+        children.push(attribute(NO_SYSTEM_ATTRIBUTE, 'xs:boolean', undefined, 'true'));
+    }
+    children.push(systemLimitNode(proc, ctx));
+    // A sub-process starts with the states of the outer level it uses.
+    const borrowed = proc.details ? ctx.levels.borrowedBy(proc.details.id) : [];
+    for (const state of borrowed) {
+        children.push(elementNode(state, level, true, ports, ctx));
+    }
+    for (const el of ctx.levels.elements) {
+        if (ctx.levels.levelOf(el) === level) {
+            children.push(elementNode(el, level, false, ports, ctx));
+        }
+    }
+    children.push(...links);
+    children.push(...roles(`${ROLE_LIB}/${PROCESS_CLASS}`, `${BASE_ROLE}/Structure`));
+
+    return internalElement(proc.name, ctx.ids.process(proc), PROCESS_CLASS, children);
+}
+
+/**
+ * A single process is filed under the document's title, several under their
+ * own names (made unique, as hierarchy names must be). The sub-processes follow
+ * their process in its hierarchy: the FPD plugin finds them from there by
+ * following the decomposition.
+ */
+function hierarchyNodes(hierarchies: HierarchyDef[], title: string, ctx: ExportContext): Node[] {
+    const usedNames = new Set<string>();
+    return hierarchies.map(({ process, subProcesses }) => {
+        let name = hierarchies.length === 1 ? oneLine(title) : process.name;
+        for (let n = 2; usedNames.has(name); n++) {
+            name = `${process.name} (${n})`;
+        }
+        usedNames.add(name);
+        return node(
+            'InstanceHierarchy',
+            [
+                ['Name', name],
+                ['ID', ctx.ids.hierarchy(process.level)],
+            ],
+            [
+                textNode('Version', '1.0.0'),
+                processNode(process, ctx),
+                ...subProcesses.map((sub) => processNode(sub, ctx)),
+            ],
+        );
+    });
+}
+
+/** The CAEX file: header, hierarchies, and the embedded VDI_FPD libraries. */
+function serializeDocument(title: string, hierarchies: Node[], options: AmlExportOptions): string {
+    const fileName = options.fileName ?? 'fpd-export.aml';
+    const lines: string[] = [];
+    lines.push('<?xml version="1.0" encoding="utf-8"?>');
+    lines.push(
+        `<CAEXFile SchemaVersion="3.0" FileName="${escapeXml(fileName)}" ` +
+            `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
+            `xmlns="http://www.dke.de/CAEX" ` +
+            `xsi:schemaLocation="http://www.dke.de/CAEX CAEX_ClassModel_V.3.0.xsd">`,
+    );
+    lines.push('  <SuperiorStandardVersion>AutomationML 2.1</SuperiorStandardVersion>');
+    lines.push(
+        `  <SourceDocumentInformation OriginName="FPD Editor" OriginID="${ORIGIN_ID}" ` +
+            `OriginVersion="1.0" LastWritingDateTime="${(options.now ?? new Date()).toISOString()}" ` +
+            `OriginProjectTitle="${escapeXml(oneLine(title))}" ` +
+            `OriginVendor="FLEXCELERATE Solutions" ` +
+            `OriginVendorURL="https://github.com/FLEXCELERATE/fpd-editor" />`,
+    );
+    for (const ref of EXTERNAL_REFERENCES) {
+        lines.push(
+            `  <ExternalReference Path="${escapeXml(ref.path)}" Alias="${escapeXml(ref.alias)}" />`,
+        );
+    }
+    for (const hierarchy of hierarchies) {
+        serialize(hierarchy, '  ', lines);
+    }
+    lines.push(VDI_FPD_LIBRARIES_XML);
+    lines.push('</CAEXFile>');
+    lines.push('');
+    return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
 
 /**
  * Convert a ProcessModel to AutomationML.
@@ -270,525 +850,16 @@ export function buildAml(
 ): AmlExportResult {
     const warnings: string[] = [];
     const title = model.title || 'Untitled Process';
-    const guid = (...parts: string[]): string => uuidV5([title, ...parts].join('\n'));
 
-    // --- Which system does each element belong to? ---
-    // A level is a system, a sub-process (named by the id of the operator it
-    // details), or undefined for what stands outside every system.
-    const subProcesses = subProcessIds(model);
-    const knownSystems = new Set(model.systemLimits.map((sl) => sl.id));
-    const systemOf = (el: { systemId?: string }): string | undefined =>
-        el.systemId !== undefined &&
-        (knownSystems.has(el.systemId) || subProcesses.has(el.systemId))
-            ? el.systemId
-            : undefined;
+    const ids = new Guids(title);
+    const levels = new Levels(model, ids);
+    const { byLevel, crossFlows } = sortConnections(model, levels, warnings);
+    const geometry = collectGeometry(model, diagram, levels.subProcesses);
+    const processes = listProcesses(model, levels, title);
 
-    const elements: AnyElement[] = [
-        ...model.states,
-        ...model.processOperators,
-        ...model.technicalResources,
-    ];
-    const elementById = new Map<string, AnyElement>(elements.map((el) => [el.id, el]));
-    const operatorIds = new Set(model.processOperators.map((po) => po.id));
-    const stateById = new Map<string, State>(model.states.map((s) => [s.id, s]));
-    const elementSystem = new Map<string, string | undefined>(
-        elements.map((el) => [el.id, systemOf(el)]),
-    );
-
-    // --- Sub-processes: the states of an outer level each one uses ---
-    const copies = new Map<string, State[]>();
-    for (const operatorId of subProcesses) {
-        copies.set(operatorId, boundaryStates(model, operatorId));
-    }
-    const isCopiedInto = (stateId: string, level: string | undefined): boolean =>
-        level !== undefined && (copies.get(level) ?? []).some((s) => s.id === stateId);
-    /** Whether an element stands on a level: declared there, or copied into it. */
-    const standsOn = (id: string, level: string | undefined): boolean =>
-        elementSystem.get(id) === level || isCopiedInto(id, level);
-    /** The AutomationML id of an element as it stands on a level. */
-    const idOn = (id: string, level: string | undefined): string =>
-        isCopiedInto(id, level) ? guid('element', id, 'in', level!) : guid('element', id);
-    /** The level around a sub-process: the one its operator is declared on. */
-    const outerLevel = (operatorId: string): string | undefined => elementSystem.get(operatorId);
-    /**
-     * What a copy on `level` is a view of: the same state on the nearest outer
-     * level that has it, a copy itself where that level is a sub-process too.
-     */
-    const viewedBy = (stateId: string, level: string): string => {
-        const seen = new Set<string>([level]);
-        let outer = outerLevel(level);
-        while (outer !== undefined && subProcesses.has(outer) && !seen.has(outer)) {
-            if (standsOn(stateId, outer)) {
-                return idOn(stateId, outer);
-            }
-            seen.add(outer);
-            outer = outerLevel(outer);
-        }
-        return guid('element', stateId);
-    };
-
-    // --- Connections: inside a process, or between two systems ---
-    const connectionsBySystem = new Map<string | undefined, Connection[]>();
-    const addConnection = (system: string | undefined, c: Connection): void => {
-        const list = connectionsBySystem.get(system);
-        if (list) list.push(c);
-        else connectionsBySystem.set(system, [c]);
-    };
-    /**
-     * Referring state id -> the cross-system flow its refObj stands for. The
-     * other end of that flow is the state it refers to.
-     */
-    const sameObject = new Map<string, { flow: Flow; outgoing: boolean; order: number }>();
-
-    const describe = (f: Flow): string => `'${f.sourceRef}' to '${f.targetRef}'`;
-    for (const flow of model.flows) {
-        if (!elementById.has(flow.sourceRef) || !elementById.has(flow.targetRef)) {
-            continue;
-        }
-        if (flow.systemId !== undefined && subProcesses.has(flow.systemId)) {
-            // A connection of a sub-process: between what is declared in it and
-            // the states of the outer level, which stand in it as copies.
-            const level = flow.systemId;
-            if (standsOn(flow.sourceRef, level) && standsOn(flow.targetRef, level)) {
-                addConnection(level, {
-                    id: flow.id,
-                    kind: flow.flowType || 'flow',
-                    sourceId: flow.sourceRef,
-                    targetId: flow.targetRef,
-                });
-            } else {
-                warnings.push(
-                    `Flow ${describe(flow)} is not exported: the sub-process of '${level}' ` +
-                        `can only use its own elements and states of the outer level`,
-                );
-            }
-            continue;
-        }
-        const sourceSystem = elementSystem.get(flow.sourceRef);
-        const targetSystem = elementSystem.get(flow.targetRef);
-        if (sourceSystem === targetSystem) {
-            addConnection(sourceSystem, {
-                id: flow.id,
-                kind: flow.flowType || 'flow',
-                sourceId: flow.sourceRef,
-                targetId: flow.targetRef,
-            });
-        } else if (stateById.has(flow.sourceRef) && stateById.has(flow.targetRef)) {
-            // The receiving state refers to the one it receives. Where it already
-            // refers elsewhere, the giving state refers to the receiving one.
-            if (!sameObject.has(flow.targetRef)) {
-                sameObject.set(flow.targetRef, {
-                    flow,
-                    outgoing: false,
-                    order: sameObject.size + 1,
-                });
-            } else if (!sameObject.has(flow.sourceRef)) {
-                sameObject.set(flow.sourceRef, {
-                    flow,
-                    outgoing: true,
-                    order: sameObject.size + 1,
-                });
-            } else {
-                warnings.push(
-                    `Flow ${describe(flow)} is not exported: both states already refer to ` +
-                        `a state of another system, and AutomationML allows one such reference`,
-                );
-            }
-        } else {
-            warnings.push(
-                `Flow ${describe(flow)} is not exported: AutomationML connects two systems ` +
-                    `only through states`,
-            );
-        }
-    }
-    for (const usage of model.usages) {
-        const po = usage.processOperatorRef;
-        const tr = usage.technicalResourceRef;
-        if (!elementById.has(po) || !elementById.has(tr)) {
-            continue;
-        }
-        if (elementSystem.get(po) !== elementSystem.get(tr)) {
-            warnings.push(`Usage '${po}' to '${tr}' is not exported: it crosses two systems`);
-            continue;
-        }
-        // The process operator is side A by convention, however it was written.
-        const operatorFirst = operatorIds.has(po) || !operatorIds.has(tr);
-        addConnection(elementSystem.get(po), {
-            id: usage.id,
-            kind: 'usage',
-            sourceId: operatorFirst ? po : tr,
-            targetId: operatorFirst ? tr : po,
-        });
-    }
-
-    // --- Geometry ---
-    // The top level is one drawing; every sub-process is a drawing of its own,
-    // in which the states of the outer level have a place of their own too.
-    const elementBounds = new Map<string, Bounds>();
-    const systemBounds = new Map<string | undefined, Bounds>();
-    const paths = new Map<string, Point[]>();
-    const boundsKey = (id: string, level: string | undefined): string =>
-        level !== undefined && subProcesses.has(level) ? `${level}\n${id}` : id;
-    const takeGeometry = (drawing: DiagramLayout, level?: string): void => {
-        for (const el of drawing.elements) {
-            elementBounds.set(boundsKey(el.id, level), {
-                x: el.x,
-                y: el.y,
-                width: el.width,
-                height: el.height,
-            });
-        }
-        for (const sl of drawing.systemLimits) {
-            systemBounds.set(sl.id, { x: sl.x, y: sl.y, width: sl.width, height: sl.height });
-        }
-        for (const routed of computeRouting(drawing.elements, drawing.connections)) {
-            if (routed.points.length >= 2) {
-                paths.set(routed.conn.id, routed.points);
-            }
-        }
-    };
-    if (diagram) {
-        takeGeometry(diagram);
-        for (const operatorId of subProcesses) {
-            const drawing = computeLevelLayout(model, operatorId);
-            if (drawing) takeGeometry(drawing, operatorId);
-        }
-    }
-
-    // --- Processes: one per system, plus one for elements outside any system ---
-    interface ProcessDef {
-        system: string | undefined;
-        limit: SystemLimit | undefined;
-        name: string;
-        /** The operator a sub-process details. */
-        details?: ProcessOperator;
-        /** Sub-processes of the operators of this process, and theirs. */
-        subProcesses: ProcessDef[];
-    }
-    const subProcessesOf = (
-        level: string | undefined,
-        seen: ReadonlySet<string> = new Set(),
-    ): ProcessDef[] => {
-        const found: ProcessDef[] = [];
-        for (const po of model.processOperators) {
-            if (!subProcesses.has(po.id) || systemOf(po) !== level || seen.has(po.id)) {
-                continue;
-            }
-            const below = subProcessesOf(po.id, new Set([...seen, po.id]));
-            found.push(
-                {
-                    system: po.id,
-                    limit: undefined,
-                    name: oneLine(po.label) || po.id,
-                    details: po,
-                    subProcesses: [],
-                },
-                ...below,
-            );
-        }
-        return found;
-    };
-    const processes: ProcessDef[] = model.systemLimits.map((sl) => ({
-        system: sl.id,
-        limit: sl,
-        name: oneLine(sl.label) || 'Process',
-        subProcesses: subProcessesOf(sl.id),
-    }));
-    if (elements.some((el) => systemOf(el) === undefined) || processes.length === 0) {
-        processes.push({
-            system: undefined,
-            limit: undefined,
-            name: oneLine(title),
-            subProcesses: subProcessesOf(undefined),
-        });
-    }
-    const systemKey = (system: string | undefined): string => system ?? '';
-    const processId = (proc: ProcessDef): string =>
-        proc.details
-            ? guid('subProcess', proc.details.id)
-            : guid('process', systemKey(proc.system));
-
-    const buildProcess = (proc: ProcessDef): Node => {
-        const level = proc.system;
-        // A sub-process starts with the states of the outer level it uses.
-        const borrowed = proc.details ? (copies.get(proc.details.id) ?? []) : [];
-        const members: AnyElement[] = [
-            ...borrowed,
-            ...elements.filter((el) => systemOf(el) === proc.system),
-        ];
-        const isBorrowed = (el: AnyElement): boolean => borrowed.includes(el as State);
-        const connections = connectionsBySystem.get(proc.system) ?? [];
-
-        const limitBounds = systemBounds.get(proc.system);
-        // Ports: one per connection end, numbered per element and class.
-        const ports = new Map<string, Node[]>();
-        const portNames = new Map<string, number>();
-        const makePort = (
-            elementId: string,
-            className: string,
-            connectionId: string,
-            end: 'out' | 'in',
-            children: Node[],
-        ): Port => {
-            const key = `${elementId}\n${className}`;
-            const count = (portNames.get(key) ?? 0) + 1;
-            portNames.set(key, count);
-            const id = guid('port', connectionId, end);
-            const portNode = node(
-                'ExternalInterface',
-                [
-                    ['Name', count === 1 ? className : `${className}_${count}`],
-                    ['ID', id],
-                    ['RefBaseClassPath', `${IFACE}/${className}`],
-                ],
-                children,
-            );
-            const list = ports.get(elementId);
-            if (list) list.push(portNode);
-            else ports.set(elementId, [portNode]);
-            return { node: portNode, id };
-        };
-
-        const linkNodes: Node[] = [];
-        for (const c of connections) {
-            const classes = PORTS[c.kind] ?? PORTS.flow;
-            const path = paths.get(c.id);
-            const outChildren = [point('PortCoordinate', path?.[0])];
-            if (path) {
-                path.slice(1, -1).forEach((p, i) => {
-                    outChildren.push(
-                        attribute(
-                            `Waypoint_${i + 1}`,
-                            'xs:string',
-                            `${DD}/DD_Waypoint`,
-                            undefined,
-                            [point('position', p)],
-                        ),
-                    );
-                });
-            }
-            const out = makePort(c.sourceId, classes.out, c.id, 'out', outChildren);
-            const into = makePort(c.targetId, classes.in, c.id, 'in', [
-                point('PortCoordinate', path?.[path.length - 1]),
-            ]);
-
-            const sourceName = oneLine(elementById.get(c.sourceId)!.label).replace(/ /g, '');
-            const targetName = oneLine(elementById.get(c.targetId)!.label).replace(/ /g, '');
-            linkNodes.push(
-                node('InternalLink', [
-                    ['RefPartnerSideA', out.id],
-                    ['RefPartnerSideB', into.id],
-                    ['Name', `${sourceName}${c.kind === 'usage' ? '_uses_' : '_to_'}${targetName}`],
-                    ['ID', guid('link', c.id)],
-                ]),
-            );
-        }
-
-        const children: Node[] = [
-            reference(
-                'refObj',
-                'refAbstractObj',
-                proc.details ? guid('element', proc.details.id) : undefined,
-            ),
-        ];
-        if (proc.limit === undefined && !proc.details) {
-            children.push(attribute(NO_SYSTEM_ATTRIBUTE, 'xs:boolean', undefined, 'true'));
-        }
-
-        // System limit
-        const limitId = proc.details
-            ? guid('systemLimit', 'subProcess', proc.details.id)
-            : guid('systemLimit', systemKey(proc.system));
-        const limitName = proc.limit ? oneLine(proc.limit.label) || proc.name : proc.name;
-        children.push(
-            node(
-                'InternalElement',
-                [
-                    ['Name', `SystemLimit_${proc.name.replace(/ /g, '')}`],
-                    ['ID', limitId],
-                    ['RefBaseSystemUnitPath', `${SUC}/FPD_SystemLimit`],
-                ],
-                [
-                    identification(proc.limit?.identification, limitId, limitName, limitName),
-                    viewInformation(limitBounds),
-                    ...roles(`${ROLE}/FPD_SystemLimit`),
-                ],
-            ),
-        );
-
-        // Elements
-        for (const el of members) {
-            const copy = isBorrowed(el);
-            const id = idOn(el.id, level);
-            const name = oneLine(el.label) || el.id;
-            const shortName = el.identification.shortName ?? el.id;
-            const body: Node[] = [
-                identification(el.identification, id, name, shortName),
-                attribute('Characteristics', 'xs:string'),
-                viewInformation(elementBounds.get(boundsKey(el.id, level))),
-            ];
-            let className: string;
-            let roleNodes: Node[];
-            if (stateById.has(el.id)) {
-                const state = el as State;
-                className = STATE_CLASS[state.stateType] ?? 'FPD_Product';
-                // A copy is a view of the state on the outer level; where it is
-                // declared, a state refers to the one a flow between systems
-                // joins it with, and says how it is placed.
-                const same = copy ? undefined : sameObject.get(el.id);
-                const origin = same
-                    ? same.outgoing
-                        ? same.flow.targetRef
-                        : same.flow.sourceRef
-                    : undefined;
-                if (state.placement !== undefined && !copy) {
-                    body.push(
-                        attribute(PLACEMENT_ATTRIBUTE, 'xs:string', undefined, state.placement),
-                    );
-                }
-                body.push(
-                    reference(
-                        'refObj',
-                        'refBaseObj',
-                        copy
-                            ? viewedBy(el.id, level!)
-                            : origin !== undefined
-                              ? guid('element', origin)
-                              : undefined,
-                    ),
-                );
-                if (same) {
-                    body.push(
-                        attribute(
-                            CROSS_FLOW_ATTRIBUTE,
-                            'xs:string',
-                            undefined,
-                            same.outgoing ? 'outgoing' : 'incoming',
-                            [
-                                attribute('Order', 'xs:int', undefined, String(same.order)),
-                                ...(same.flow.flowType && same.flow.flowType !== 'flow'
-                                    ? [
-                                          attribute(
-                                              'Type',
-                                              'xs:string',
-                                              undefined,
-                                              same.flow.flowType,
-                                          ),
-                                      ]
-                                    : []),
-                                ...(paths.get(same.flow.id) ?? []).map((p, i) =>
-                                    attribute(
-                                        `Point_${i + 1}`,
-                                        'xs:string',
-                                        `${DD}/DD_Waypoint`,
-                                        undefined,
-                                        [point('position', p)],
-                                    ),
-                                ),
-                            ],
-                        ),
-                    );
-                }
-                roleNodes =
-                    className === 'FPD_Product'
-                        ? roles(`${ROLE}/${className}`, `${BASE_ROLE}/Product`)
-                        : roles(`${ROLE}/${className}`);
-            } else if (operatorIds.has(el.id)) {
-                className = 'FPD_ProcessOperator';
-                body.push(
-                    reference(
-                        'refProcess',
-                        'refDetailObj',
-                        subProcesses.has(el.id) ? guid('subProcess', el.id) : undefined,
-                    ),
-                );
-                roleNodes = roles(`${ROLE}/${className}`, `${BASE_ROLE}/Process`);
-            } else {
-                className = 'FPD_TechnicalResource';
-                roleNodes = roles(`${ROLE}/${className}`, `${BASE_ROLE}/Resource`);
-            }
-            children.push(
-                node(
-                    'InternalElement',
-                    [
-                        ['Name', name],
-                        ['ID', id],
-                        ['RefBaseSystemUnitPath', `${SUC}/${className}`],
-                    ],
-                    [...body, ...(ports.get(el.id) ?? []), ...roleNodes],
-                ),
-            );
-        }
-
-        children.push(...linkNodes);
-        children.push(...roles(`${ROLE}/FPD_Process`, `${BASE_ROLE}/Structure`));
-
-        return node(
-            'InternalElement',
-            [
-                ['Name', proc.name],
-                ['ID', processId(proc)],
-                ['RefBaseSystemUnitPath', `${SUC}/FPD_Process`],
-            ],
-            children,
-        );
-    };
-
-    // --- Document ---
-    const fileName = options.fileName ?? 'fpd-export.aml';
-    const lines: string[] = [];
-    lines.push('<?xml version="1.0" encoding="utf-8"?>');
-    lines.push(
-        `<CAEXFile SchemaVersion="3.0" FileName="${escapeXml(fileName)}" ` +
-            `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
-            `xmlns="http://www.dke.de/CAEX" ` +
-            `xsi:schemaLocation="http://www.dke.de/CAEX CAEX_ClassModel_V.3.0.xsd">`,
-    );
-    lines.push('  <SuperiorStandardVersion>AutomationML 2.1</SuperiorStandardVersion>');
-    lines.push(
-        `  <SourceDocumentInformation OriginName="FPD Editor" OriginID="${AML_ORIGIN_ID}" ` +
-            `OriginVersion="1.0" LastWritingDateTime="${(options.now ?? new Date()).toISOString()}" ` +
-            `OriginProjectTitle="${escapeXml(oneLine(title))}" ` +
-            `OriginVendor="FLEXCELERATE Solutions" ` +
-            `OriginVendorURL="https://github.com/FLEXCELERATE/fpd-editor" />`,
-    );
-    for (const ref of AML_EXTERNAL_REFERENCES) {
-        lines.push(
-            `  <ExternalReference Path="${escapeXml(ref.path)}" Alias="${escapeXml(ref.alias)}" />`,
-        );
-    }
-
-    // A single process is filed under the document's title, several under their
-    // own names (made unique, as hierarchy names must be).
-    // The sub-processes follow their process in its hierarchy: the FPD plugin
-    // finds them from there by following the decomposition.
-    const usedNames = new Set<string>();
-    for (const proc of processes) {
-        let name = processes.length === 1 ? oneLine(title) : proc.name;
-        for (let n = 2; usedNames.has(name); n++) {
-            name = `${proc.name} (${n})`;
-        }
-        usedNames.add(name);
-        const hierarchy = node(
-            'InstanceHierarchy',
-            [
-                ['Name', name],
-                ['ID', guid('hierarchy', systemKey(proc.system))],
-            ],
-            [
-                { tag: 'Version', attrs: [], children: [], text: '1.0.0' },
-                buildProcess(proc),
-                ...proc.subProcesses.map(buildProcess),
-            ],
-        );
-        serialize(hierarchy, '  ', lines);
-    }
-
-    lines.push(VDI_FPD_LIBRARIES_XML);
-    lines.push('</CAEXFile>');
-    lines.push('');
-
-    return { xml: lines.join('\n'), warnings };
+    const ctx: ExportContext = { ids, levels, connections: byLevel, crossFlows, geometry };
+    const hierarchies = hierarchyNodes(processes, title, ctx);
+    return { xml: serializeDocument(title, hierarchies, options), warnings };
 }
 
 /** Convert a ProcessModel to AutomationML and return the document text. */
