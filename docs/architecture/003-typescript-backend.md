@@ -2,7 +2,8 @@
 
 ## Status
 
-In Progress
+Superseded by [ADR-004](004-no-backend.md): the backend was built, and removed again once
+every client ran the core itself.
 
 ## Context
 

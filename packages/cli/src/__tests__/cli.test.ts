@@ -104,6 +104,27 @@ describe('fpd render', () => {
         expect(existsSync(target)).toBe(true);
     });
 
+    it('never overwrites the input file', async () => {
+        const file = await fixture('reactor.fpd', VALID);
+        expect(await run(['render', file, '-o', file], io)).toBe(2);
+        expect(await run(['render', file, '-o', file, '--force'], io)).toBe(2);
+        expect(await readFile(file, 'utf8')).toBe(VALID);
+        expect(err.join('\n')).toContain('output would overwrite the input file');
+    });
+
+    it('replaces its own earlier output, but no file of another kind', async () => {
+        const file = await fixture('reactor.fpd', VALID);
+        const svg = path.join(dir, 'diagram.svg');
+        expect(await run(['render', file, '-o', svg], io)).toBe(0);
+        expect(await run(['render', file, '-o', svg], io)).toBe(0);
+
+        const notes = await fixture('notes.txt', 'keep me');
+        expect(await run(['render', file, '-o', notes], io)).toBe(2);
+        expect(await readFile(notes, 'utf8')).toBe('keep me');
+        expect(await run(['render', file, '-o', notes, '--force'], io)).toBe(0);
+        expect(await readFile(notes, 'utf8')).toContain('<svg');
+    });
+
     it('writes nothing when the source has errors', async () => {
         const file = await fixture('broken.fpd', VALID.replace('@endfpd', ''));
         expect(await run(['render', file], io)).toBe(1);
