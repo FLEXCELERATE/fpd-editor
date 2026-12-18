@@ -12,10 +12,9 @@
  */
 
 import { Flow, Usage } from '../models/fpdModel';
-import { STATE_TYPE_MAP, FLOW_TYPE_MAP } from '../models/constants';
 import { ProcessModel } from '../models/processModel';
 import { isDecomposed, topLevel } from '../models/levels';
-import { escapeXml } from '../utils';
+import { dict, escapeXml } from '../utils';
 
 const VDI3682_NAMESPACE = 'http://www.vdivde.de/3682';
 const XSI_NAMESPACE = 'http://www.w3.org/2001/XMLSchema-instance';
@@ -107,13 +106,21 @@ export function buildXml(model: ProcessModel): XmlExportResult {
                 `only, without the detail of ${names.join(', ')}`,
         );
     }
+    if (model.systemLimits.length > 1) {
+        const [first, ...others] = model.systemLimits.map((sl) => `"${sl.label}"`);
+        warnings.push(
+            `VDI 3682 XML holds one system limit: the elements of all ` +
+                `${model.systemLimits.length} systems are written into ${first}, and the ` +
+                `names of ${others.join(', ')} are not written`,
+        );
+    }
     return { xml: topLevelXml(topLevel(model)), warnings };
 }
 
 function topLevelXml(model: ProcessModel): string {
     // --- Build lookup indices ---
-    const sourceFlows: Record<string, Flow[]> = {};
-    const targetFlows: Record<string, Flow[]> = {};
+    const sourceFlows: Record<string, Flow[]> = dict();
+    const targetFlows: Record<string, Flow[]> = dict();
     for (const flow of model.flows) {
         if (!sourceFlows[flow.sourceRef]) {
             sourceFlows[flow.sourceRef] = [];
@@ -125,8 +132,8 @@ function topLevelXml(model: ProcessModel): string {
         targetFlows[flow.targetRef].push(flow);
     }
 
-    const poUsages: Record<string, Usage[]> = {};
-    const trUsages: Record<string, Usage[]> = {};
+    const poUsages: Record<string, Usage[]> = dict();
+    const trUsages: Record<string, Usage[]> = dict();
     for (const usage of model.usages) {
         if (!poUsages[usage.processOperatorRef]) {
             poUsages[usage.processOperatorRef] = [];
@@ -168,8 +175,7 @@ function topLevelXml(model: ProcessModel): string {
     // --- States ---
     lines.push(`    <${fpbTag('states')}>`);
     for (const state of model.states) {
-        const stateType = STATE_TYPE_MAP[state.stateType] || 'product';
-        lines.push(`      <${fpbTag('state')} stateType="${stateType}">`);
+        lines.push(`      <${fpbTag('state')} stateType="${state.stateType}">`);
         lines.push(
             identificationXml(
                 '        ',
@@ -233,8 +239,9 @@ function topLevelXml(model: ProcessModel): string {
     // --- FlowContainer (registry only — no sourceRef/targetRef) ---
     lines.push(`    <${fpbTag('flowContainer')}>`);
     for (const flow of model.flows) {
-        const flowType = FLOW_TYPE_MAP[flow.flowType] || 'flow';
-        lines.push(`      <${fpbTag('flow')} id="${escapeXml(flow.id)}" flowType="${flowType}"/>`);
+        lines.push(
+            `      <${fpbTag('flow')} id="${escapeXml(flow.id)}" flowType="${flow.flowType}"/>`,
+        );
     }
     for (const usage of model.usages) {
         lines.push(`      <${fpbTag('flow')} id="${escapeXml(usage.id)}" flowType="usage"/>`);

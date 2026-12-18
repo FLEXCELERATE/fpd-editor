@@ -1,4 +1,6 @@
+import { errorsOf, formatDiagnostic, warningsOf } from '../diagnostic';
 import { describe, it, expect } from 'vitest';
+import type { ProcessModel } from '../processModel';
 import { FpdParser } from '../../parser/parser';
 import { exportText } from '../../export/textExporter';
 import { computeAllLayouts, computeLayout, computeLevelLayout } from '../../services/layout';
@@ -56,7 +58,7 @@ const lines = (...body: string[]): string => ['@startfpd', ...body, '@endfpd'].j
 describe('sub-process syntax', () => {
     it('reads the block after a process operator as its sub-process', () => {
         const model = parse(DECOMPOSED);
-        expect(model.errors).toEqual([]);
+        expect(errorsOf(model)).toEqual([]);
         expect(model.subProcesses).toEqual([
             { operatorId: 'O1', lineNumber: 7 },
             { operatorId: 'O1b', lineNumber: 10 },
@@ -87,13 +89,13 @@ describe('sub-process syntax', () => {
 
     it('accepts an empty block: a sub-process still to be filled', () => {
         const model = parse(lines('product P1 "A"', 'process_operator O1 "X" {', '}', 'P1 --> O1'));
-        expect(model.errors).toEqual([]);
+        expect(errorsOf(model)).toEqual([]);
         expect(model.subProcesses).toEqual([{ operatorId: 'O1', lineNumber: 3 }]);
         expect(validateModel(model)).toEqual([]);
     });
 
     it('reports a missing closing brace and a system inside a block', () => {
-        expect(parse(lines('process_operator O1 "X" {', 'product Z "Z"')).errors).toEqual([
+        expect(errorsOf(parse(lines('process_operator O1 "X" {', 'product Z "Z"')))).toEqual([
             `Line 2: Missing '}' for process operator 'O1' ("X")`,
         ]);
         const model = parse(
@@ -106,7 +108,7 @@ describe('sub-process syntax', () => {
                 '}',
             ),
         );
-        expect(model.errors).toEqual([
+        expect(errorsOf(model)).toEqual([
             "Line 3: A system cannot be declared inside process operator 'O1'",
         ]);
         expect(model.states.map((s) => s.id)).toEqual(['Z']);
@@ -118,7 +120,7 @@ describe('sub-process syntax', () => {
         expect(text).toContain('  process_operator O1 "Storing" {\n    product Z1 "Filled Tank"');
         expect(text).toContain('    process_operator O1b "Holding" {\n      product Z2');
         const again = parse(text);
-        expect(again.errors).toEqual([]);
+        expect(errorsOf(again)).toEqual([]);
         const shape = (m: typeof model) => ({
             subs: m.subProcesses!.map((s) => s.operatorId),
             elements: [...m.states, ...m.processOperators, ...m.technicalResources]
@@ -185,13 +187,15 @@ describe('levels', () => {
     });
 
     it('is free of warnings', () => {
-        expect(new FpdService().parse(DECOMPOSED).model.warnings).toEqual([]);
+        expect(warningsOf(new FpdService().parse(DECOMPOSED).model)).toEqual([]);
     });
 });
 
+const problemsOf = (model: ProcessModel): string[] => validateModel(model).map(formatDiagnostic);
+
 describe('sub-process rules', () => {
     const check = (...inner: string[]): string[] =>
-        validateModel(
+        problemsOf(
             parse(
                 lines(
                     'product P1 "In"',
@@ -227,7 +231,7 @@ describe('sub-process rules', () => {
     });
 
     it('allows both directions for a state the operator consumes and produces', () => {
-        const problems = validateModel(
+        const problems = problemsOf(
             parse(
                 lines(
                     'product C "Catalyst"',
@@ -251,7 +255,7 @@ describe('sub-process rules', () => {
     });
 
     it('rejects a technical resource of the outer level', () => {
-        const problems = validateModel(
+        const problems = problemsOf(
             parse(
                 lines(
                     'product P1 "In"',
@@ -309,7 +313,7 @@ describe('layout of a sub-process', () => {
             '    }',
             '  }',
         );
-        expect(m.errors).toEqual([]);
+        expect(errorsOf(m)).toEqual([]);
         // The same state has a place on each level.
         expect(m.layout!.elements['P1']).toEqual({ x: 100, y: 25, width: 50, height: 50 });
         const level = m.layout!.levels!['O1'];
@@ -340,7 +344,7 @@ describe('layout of a sub-process', () => {
     });
 
     it('reports entries that stand in the wrong place', () => {
-        const errors = (...layout: string[]) => pinned(DECOMPOSED, ...layout).errors;
+        const errors = (...layout: string[]) => errorsOf(pinned(DECOMPOSED, ...layout));
         expect(errors('  Z1 10,10 50,50')).toEqual([
             "Line 36: Element 'Z1' belongs to the sub-process of 'O1'; its entry goes into 'O1 { … }'",
         ]);
@@ -354,8 +358,9 @@ describe('layout of a sub-process', () => {
             "Line 37: The frame of 'O1' needs x,y and a positive width,height",
         ]);
         expect(
-            parse(DECOMPOSED.replace('@endfpd', 'layout {\n  O1 {\n    Z1 1,1 5,5\n@endfpd'))
-                .errors,
+            errorsOf(
+                parse(DECOMPOSED.replace('@endfpd', 'layout {\n  O1 {\n    Z1 1,1 5,5\n@endfpd')),
+            ),
         ).toEqual([
             "Line 36: Missing '}' for 'O1' in layout",
             "Line 35: Missing '}' for layout block",
@@ -394,7 +399,7 @@ describe('layout of a sub-process', () => {
         expect(text).toContain('\n  O1 {\n    O1 ');
         expect(text).toContain('\n    O1b {\n      O1b ');
         const again = parse(text);
-        expect(again.errors).toEqual([]);
+        expect(errorsOf(again)).toEqual([]);
         expect(exportText(again)).toBe(text);
 
         // Same drawings as before, on each level.

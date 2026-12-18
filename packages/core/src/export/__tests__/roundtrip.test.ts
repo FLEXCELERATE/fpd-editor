@@ -1,3 +1,4 @@
+import { errorsOf } from '../../models/diagnostic';
 import { describe, it, expect } from 'vitest';
 import { FpdService } from '../../fpdService';
 import type { ProcessModel } from '../../models/processModel';
@@ -229,7 +230,7 @@ describe('layout block roundtrip', () => {
     it('survives a text export unchanged', () => {
         const first = svc.parse(PINNED).model;
         const second = svc.parse(svc.exportText(PINNED)).model;
-        expect(first.errors).toEqual([]);
+        expect(errorsOf(first)).toEqual([]);
         expect(second.layout).toEqual(first.layout);
         expect(svc.exportText(svc.exportText(PINNED))).toBe(svc.exportText(PINNED));
     });

@@ -1,5 +1,6 @@
 /** Facade that orchestrates all FPD operations: parse, render, export, import. */
 
+import type { Diagnostic } from './models/diagnostic';
 import { ProcessModel } from './models/processModel';
 import { FpdParser } from './parser/parser';
 import { validateModel } from './parser/validator';
@@ -29,10 +30,7 @@ export class FpdService {
         const parser = new FpdParser(source);
         const model = parser.parse();
 
-        const validationErrors = validateModel(model);
-        if (validationErrors.length > 0) {
-            model.warnings.push(...validationErrors);
-        }
+        model.diagnostics.push(...validateModel(model));
 
         const diagram = computeLayout(model);
         return { model, diagram };
@@ -139,9 +137,13 @@ export class FpdService {
     /**
      * Import a file (text, XML or AutomationML) and return model, diagram, and generated FPD source.
      *
+     * The text is what the editor keeps, so model and drawing are read from it:
+     * what is shown after the import is what the text says.
+     *
      * `importWarnings` are the warnings about the imported file itself: what could
-     * not be taken over. They are also part of `model.warnings`, but unlike the
-     * rest of those they cannot be found again by parsing `source`.
+     * not be taken over. They are also among the diagnostics of the model
+     * (marked `fromImport`), but unlike the rest of those they cannot be found
+     * again by parsing `source`.
      */
     importFile(
         content: string,
@@ -149,34 +151,23 @@ export class FpdService {
     ): { model: ProcessModel; diagram: DiagramLayout; source: string; importWarnings: string[] } {
         const format = detectFormat(filename, content);
 
-        let model: ProcessModel;
-        let source: string;
+        let source = content;
         let importWarnings: string[] = [];
-
         if (format === 'aml') {
-            // The text is what the editor keeps, so model and drawing are read from
-            // it: what is shown after the import is what the text says.
-            const result = importAml(content);
-            source = result.source;
-            model = new FpdParser(source).parse();
-            importWarnings = [...result.model.warnings, ...result.warnings];
-            model.warnings.push(...importWarnings);
+            ({ source, warnings: importWarnings } = importAml(content));
         } else if (format === 'xml') {
-            const result = importXml(content);
-            model = result.model;
-            source = result.source;
-            importWarnings = [...result.xsdWarnings];
-            model.warnings.push(...importWarnings);
-        } else {
-            const parser = new FpdParser(content);
-            model = parser.parse();
-            source = content;
+            ({ source, warnings: importWarnings } = importXml(content));
         }
 
-        const validationErrors = validateModel(model);
-        if (validationErrors.length > 0) {
-            model.warnings.push(...validationErrors);
-        }
+        const model = new FpdParser(source).parse();
+        model.diagnostics.push(
+            ...importWarnings.map((message): Diagnostic => ({
+                severity: 'warning',
+                message,
+                fromImport: true,
+            })),
+            ...validateModel(model),
+        );
 
         const diagram = computeLayout(model);
         return { model, diagram, source, importWarnings };

@@ -1,12 +1,35 @@
 /** VDI 3682 connection rule validation for Formalized Process Descriptions. */
 
+import type { Diagnostic } from '../models/diagnostic';
+import { formatDiagnostic } from '../models/diagnostic';
+import type { Flow, Usage } from '../models/fpdModel';
 import { ProcessModel } from '../models/processModel';
+import { FLOW_OPERATORS, USAGE_OPERATOR } from './syntax';
 import { interfaceOf, isDecomposed, levelOf, topLevel } from '../models/levels';
 
 type ElementCategory = 'state' | 'process_operator' | 'technical_resource';
 
-export function validateConnections(model: ProcessModel): string[] {
-    const errors: string[] = [];
+function problem(line: number | undefined, message: string): Diagnostic {
+    return { severity: 'warning', message, line };
+}
+
+/** A connection as it is written in the text, which is how the reader knows it. */
+function flowText(flow: Flow): string {
+    return `${flow.sourceRef} ${FLOW_OPERATORS[flow.flowType] ?? FLOW_OPERATORS.flow} ${flow.targetRef}`;
+}
+
+function usageText(usage: Usage): string {
+    return `${usage.processOperatorRef} ${USAGE_OPERATOR} ${usage.technicalResourceRef}`;
+}
+
+export function validateConnections(model: ProcessModel): Diagnostic[] {
+    const errors: Diagnostic[] = [];
+    const flowProblem = (flow: Flow, message: string): void => {
+        errors.push(problem(flow.lineNumber, `Flow ${flowText(flow)}: ${message}`));
+    };
+    const usageProblem = (usage: Usage, message: string): void => {
+        errors.push(problem(usage.lineNumber, `Usage ${usageText(usage)}: ${message}`));
+    };
 
     // Build lookup maps for O(1) access
     const elementCategory = new Map<string, ElementCategory>();
@@ -34,20 +57,20 @@ export function validateConnections(model: ProcessModel): string[] {
 
         // Check references exist
         if (sourceType === null) {
-            errors.push(`Flow '${flow.id}': source '${flow.sourceRef}' not found`);
+            flowProblem(flow, `source '${flow.sourceRef}' not found`);
             continue;
         }
         if (targetType === null) {
-            errors.push(`Flow '${flow.id}': target '${flow.targetRef}' not found`);
+            flowProblem(flow, `target '${flow.targetRef}' not found`);
             continue;
         }
 
         // Check for duplicate flows
         const pair = `${flow.sourceRef}:${flow.targetRef}`;
         if (seenFlows.has(pair)) {
-            errors.push(
-                `Flow '${flow.id}': duplicate connection from ` +
-                    `'${flow.sourceRef}' to '${flow.targetRef}'`,
+            flowProblem(
+                flow,
+                `duplicate connection from ` + `'${flow.sourceRef}' to '${flow.targetRef}'`,
             );
         } else {
             seenFlows.add(pair);
@@ -67,8 +90,9 @@ export function validateConnections(model: ProcessModel): string[] {
             ) {
                 valid = true;
             } else {
-                errors.push(
-                    `Flow '${flow.id}': State -> State connection from ` +
+                flowProblem(
+                    flow,
+                    `State -> State connection from ` +
                         `'${flow.sourceRef}' to '${flow.targetRef}' is only allowed ` +
                         `as a cross-system connection (outside system blocks, ` +
                         `between states in different systems)`,
@@ -82,8 +106,9 @@ export function validateConnections(model: ProcessModel): string[] {
         }
 
         if (!valid) {
-            errors.push(
-                `Flow '${flow.id}': invalid connection from ` +
+            flowProblem(
+                flow,
+                `invalid connection from ` +
                     `${sourceType} '${flow.sourceRef}' to ` +
                     `${targetType} '${flow.targetRef}'. ` +
                     `Flows must connect State <-> ProcessOperator`,
@@ -100,8 +125,9 @@ export function validateConnections(model: ProcessModel): string[] {
             const sourceSys = elementSystemId.get(flow.sourceRef);
             const targetSys = elementSystemId.get(flow.targetRef);
             if (sourceSys !== undefined && targetSys !== undefined && sourceSys !== targetSys) {
-                errors.push(
-                    `Flow '${flow.id}': cross-system reference from ` +
+                flowProblem(
+                    flow,
+                    `cross-system reference from ` +
                         `'${flow.sourceRef}' (system '${sourceSys}') to ` +
                         `'${flow.targetRef}' (system '${targetSys}'). ` +
                         `Use State -> State connections for cross-system linking`,
@@ -118,30 +144,22 @@ export function validateConnections(model: ProcessModel): string[] {
         const trType = elementCategory.get(usage.technicalResourceRef) ?? null;
 
         if (poType === null) {
-            errors.push(
-                `Usage '${usage.id}': process operator ` +
-                    `'${usage.processOperatorRef}' not found`,
-            );
+            usageProblem(usage, `process operator ` + `'${usage.processOperatorRef}' not found`);
             continue;
         }
         if (trType === null) {
-            errors.push(
-                `Usage '${usage.id}': technical resource ` +
-                    `'${usage.technicalResourceRef}' not found`,
+            usageProblem(
+                usage,
+                `technical resource ` + `'${usage.technicalResourceRef}' not found`,
             );
             continue;
         }
 
         if (poType !== 'process_operator') {
-            errors.push(
-                `Usage '${usage.id}': '${usage.processOperatorRef}' ` + `is not a ProcessOperator`,
-            );
+            usageProblem(usage, `'${usage.processOperatorRef}' ` + `is not a ProcessOperator`);
         }
         if (trType !== 'technical_resource') {
-            errors.push(
-                `Usage '${usage.id}': '${usage.technicalResourceRef}' ` +
-                    `is not a TechnicalResource`,
-            );
+            usageProblem(usage, `'${usage.technicalResourceRef}' ` + `is not a TechnicalResource`);
         }
 
         // Check for cross-system usages
@@ -149,8 +167,9 @@ export function validateConnections(model: ProcessModel): string[] {
             const poSys = elementSystemId.get(usage.processOperatorRef);
             const trSys = elementSystemId.get(usage.technicalResourceRef);
             if (poSys !== undefined && trSys !== undefined && poSys !== trSys) {
-                errors.push(
-                    `Usage '${usage.id}': cross-system reference between ` +
+                usageProblem(
+                    usage,
+                    `cross-system reference between ` +
                         `'${usage.processOperatorRef}' (system '${poSys}') and ` +
                         `'${usage.technicalResourceRef}' (system '${trSys}'). ` +
                         `TechnicalResources must belong to the same system as ` +
@@ -162,8 +181,9 @@ export function validateConnections(model: ProcessModel): string[] {
         // Check for duplicate usages
         const uPair = `${usage.processOperatorRef}:${usage.technicalResourceRef}`;
         if (seenUsages.has(uPair)) {
-            errors.push(
-                `Usage '${usage.id}': duplicate usage between ` +
+            usageProblem(
+                usage,
+                `duplicate usage between ` +
                     `'${usage.processOperatorRef}' and ` +
                     `'${usage.technicalResourceRef}'`,
             );
@@ -179,7 +199,7 @@ export function validateConnections(model: ProcessModel): string[] {
  * Elements that take part in no flow and no usage. Such an element says nothing
  * about the process; it is usually a leftover or a connection still to be drawn.
  */
-export function validateConnectivity(model: ProcessModel): string[] {
+export function validateConnectivity(model: ProcessModel): Diagnostic[] {
     const connected = new Set<string>();
     for (const flow of model.flows) {
         connected.add(flow.sourceRef);
@@ -204,19 +224,17 @@ export function validateConnectivity(model: ProcessModel): string[] {
     return elements
         .filter((el) => !connected.has(el.id))
         .sort((a, b) => (a.lineNumber ?? Infinity) - (b.lineNumber ?? Infinity))
-        .map((el) => {
-            const where = el.lineNumber !== undefined ? `Line ${el.lineNumber}: ` : '';
-            return `${where}${el.kind} '${el.id}' is not connected to any other element`;
-        });
+        .map((el) =>
+            problem(el.lineNumber, `${el.kind} '${el.id}' is not connected to any other element`),
+        );
 }
 
 /**
  * Rules for sub-processes: what a block after a process operator may use of
  * the level around it.
  */
-export function validateDecomposition(model: ProcessModel): string[] {
-    const problems: string[] = [];
-    const at = (line: number | undefined): string => (line !== undefined ? `Line ${line}: ` : '');
+export function validateDecomposition(model: ProcessModel): Diagnostic[] {
+    const problems: Diagnostic[] = [];
     const homes = new Map<string, string | undefined>();
     const states = new Set<string>();
     for (const s of model.states) {
@@ -231,10 +249,10 @@ export function validateDecomposition(model: ProcessModel): string[] {
         const { inputs, outputs } = interfaceOf(model, op);
         const usedInside = new Set<string>();
         const reported = new Set<string>();
-        const once = (key: string, message: string): void => {
+        const once = (key: string, line: number | undefined, message: string): void => {
             if (!reported.has(key)) {
                 reported.add(key);
-                problems.push(message);
+                problems.push(problem(line, message));
             }
         };
 
@@ -251,19 +269,22 @@ export function validateDecomposition(model: ProcessModel): string[] {
                 if (!states.has(id) || (!inputs.has(id) && !outputs.has(id))) {
                     once(
                         `outside:${id}`,
-                        `${at(flow.lineNumber)}'${id}' is declared outside '${op}'; inside ` +
+                        flow.lineNumber,
+                        `'${id}' is declared outside '${op}'; inside ` +
                             `'${op}' only the states it consumes or produces can be used`,
                     );
                 } else if (isSource && !inputs.has(id)) {
                     once(
                         `source:${id}`,
-                        `${at(flow.lineNumber)}'${op}' produces '${id}'; inside '${op}' it ` +
+                        flow.lineNumber,
+                        `'${op}' produces '${id}'; inside '${op}' it ` +
                             `can only be the result of a process operator`,
                     );
                 } else if (!isSource && !outputs.has(id)) {
                     once(
                         `target:${id}`,
-                        `${at(flow.lineNumber)}'${op}' consumes '${id}'; inside '${op}' it ` +
+                        flow.lineNumber,
+                        `'${op}' consumes '${id}'; inside '${op}' it ` +
                             `can only go into a process operator`,
                     );
                 }
@@ -274,7 +295,8 @@ export function validateDecomposition(model: ProcessModel): string[] {
                 if (homes.has(id) && homes.get(id) !== op) {
                     once(
                         `outside:${id}`,
-                        `${at(usage.lineNumber)}'${id}' is declared outside '${op}'; inside ` +
+                        usage.lineNumber,
+                        `'${id}' is declared outside '${op}'; inside ` +
                             `'${op}' only the states it consumes or produces can be used`,
                     );
                 }
@@ -287,14 +309,20 @@ export function validateDecomposition(model: ProcessModel): string[] {
             for (const id of inputs) {
                 if (!usedInside.has(id)) {
                     problems.push(
-                        `${at(sub.lineNumber)}'${op}' consumes '${id}', which its sub-process does not use`,
+                        problem(
+                            sub.lineNumber,
+                            `'${op}' consumes '${id}', which its sub-process does not use`,
+                        ),
                     );
                 }
             }
             for (const id of outputs) {
                 if (!usedInside.has(id)) {
                     problems.push(
-                        `${at(sub.lineNumber)}'${op}' produces '${id}', which its sub-process does not produce`,
+                        problem(
+                            sub.lineNumber,
+                            `'${op}' produces '${id}', which its sub-process does not produce`,
+                        ),
                     );
                 }
             }
@@ -304,7 +332,7 @@ export function validateDecomposition(model: ProcessModel): string[] {
 }
 
 /** Every check of this module, on every level of the model. */
-export function validateModel(model: ProcessModel): string[] {
+export function validateModel(model: ProcessModel): Diagnostic[] {
     if (!isDecomposed(model)) {
         return [...validateConnections(model), ...validateConnectivity(model)];
     }
@@ -327,5 +355,10 @@ export function validateModel(model: ProcessModel): string[] {
         }
     }
     problems.push(...validateDecomposition(model), ...validateConnectivity(model));
-    return [...new Set(problems)];
+    // A finding that two checks make is reported once.
+    const seen = new Set<string>();
+    return problems.filter((p) => {
+        const text = formatDiagnostic(p);
+        return !seen.has(text) && seen.add(text) !== undefined;
+    });
 }

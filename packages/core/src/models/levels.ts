@@ -130,8 +130,7 @@ export function levelOf(model: ProcessModel, operatorId: string): ProcessModel |
         // detailed further; `topLevel` of this model is the level itself.
         subProcesses: nested.length > 0 ? nested : undefined,
         layout: model.layout?.levels?.[operatorId],
-        errors: [],
-        warnings: [],
+        diagnostics: [],
     };
 }
 
