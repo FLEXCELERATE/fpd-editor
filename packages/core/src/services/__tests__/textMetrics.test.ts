@@ -112,8 +112,8 @@ describe('fitBoxText', () => {
     });
 
     it('wraps at full size rather than shrinking the font', () => {
-        // The old behaviour shrank 'Lagern (Kühlen & Mischen)' to 7px in a 150px
-        // box that had room for three full-size lines.
+        // Shrinking first would set 'Lagern (Kühlen & Mischen)' at 7px in a 150px
+        // box that has room for three full-size lines.
         const fitted = fitBoxText(['LagernAnsatz', 'Lagern (Kühlen & Mischen)'], 138, 72, 13);
         expect(fitted.fontSize).toBe(13);
         expect(fitted.lines.length).toBeGreaterThan(2);
@@ -142,7 +142,7 @@ describe('fitBoxText', () => {
     });
 
     it('respects the minimum size', () => {
-        const fitted = fitBoxText(['x'.repeat(400)], 40, 40, 13, 7);
+        const fitted = fitBoxText(['x'.repeat(400)], 40, 40, 13);
         expect(fitted.fontSize).toBe(7);
     });
 

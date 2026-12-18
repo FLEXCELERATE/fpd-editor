@@ -1399,4 +1399,85 @@ describe('computeLayout', () => {
             }
         });
     });
+
+    // -----------------------------------------------------------------------
+    // 21. Ids that are also names of Object.prototype members
+    // -----------------------------------------------------------------------
+
+    describe('ids named like built-in object members', () => {
+        it('lays out a chain whose ids are constructor, toString and the like', () => {
+            const plain = buildModel((m) => {
+                m.states.push(makeState('in'), makeState('mid'), makeState('out'));
+                m.processOperators.push(makePO('first'), makePO('second'));
+                m.technicalResources.push(makeTR('tool'));
+                m.flows.push(
+                    makeFlow('in', 'first'),
+                    makeFlow('first', 'mid'),
+                    makeFlow('mid', 'second'),
+                    makeFlow('second', 'out'),
+                    makeFlow('second', 'mid'),
+                );
+                m.usages.push(makeUsage('first', 'tool'));
+            });
+            // The same model under other names; `first` < `second` sorts like
+            // `hasOwnProperty` < `isPrototypeOf`, so the drawing is the same.
+            const rename: Record<string, string> = {
+                in: 'constructor',
+                mid: 'toString',
+                out: 'valueOf',
+                first: 'hasOwnProperty',
+                second: 'isPrototypeOf',
+                tool: '__proto__',
+            };
+            const odd = buildModel((m) => {
+                m.states.push(...plain.states.map((s) => makeState(rename[s.id])));
+                m.processOperators.push(...plain.processOperators.map((p) => makePO(rename[p.id])));
+                m.technicalResources.push(makeTR(rename.tool));
+                m.flows.push(
+                    ...plain.flows.map((f) => makeFlow(rename[f.sourceRef], rename[f.targetRef])),
+                );
+                m.usages.push(makeUsage(rename.first, rename.tool));
+            });
+
+            const expected = computeLayout(plain);
+            const actual = computeLayout(odd);
+
+            expect(actual.elements).toHaveLength(expected.elements.length);
+            for (const el of expected.elements) {
+                const twin = findElement(actual, rename[el.id]);
+                // Labels differ in width, which moves states sideways; rows do not.
+                expect(twin.y).toBe(el.y);
+                expect(twin.type).toBe(el.type);
+            }
+            expect(actual.connections.map((c) => [c.sourceSide, c.targetSide])).toEqual(
+                expected.connections.map((c) => [c.sourceSide, c.targetSide]),
+            );
+        });
+
+        it('packs two systems connected by a flow between such ids', () => {
+            const model = buildModel((m) => {
+                m.states.push(makeState('constructor', 'product', { systemId: 'toString' }));
+                m.processOperators.push(makePO('valueOf', { systemId: 'toString' }));
+                m.flows.push(makeFlow('valueOf', 'constructor', { systemId: 'toString' }));
+                m.states.push(makeState('__proto__', 'product', { systemId: 'hasOwnProperty' }));
+                m.processOperators.push(makePO('isPrototypeOf', { systemId: 'hasOwnProperty' }));
+                m.flows.push(
+                    makeFlow('__proto__', 'isPrototypeOf', { systemId: 'hasOwnProperty' }),
+                );
+                m.flows.push(makeFlow('constructor', '__proto__'));
+            });
+
+            const layout = computeLayout(model);
+
+            expect(layout.elements.map((e) => e.id).sort()).toEqual(
+                ['__proto__', 'constructor', 'isPrototypeOf', 'valueOf'].sort(),
+            );
+            expect(layout.systemLimits.map((s) => s.id)).toEqual(['toString', 'hasOwnProperty']);
+            const cross = findConnection(layout, 'constructor', '__proto__');
+            expect(cross.isCrossSystem).toBe(true);
+            for (const el of layout.elements) {
+                expect(Number.isFinite(el.x) && Number.isFinite(el.y)).toBe(true);
+            }
+        });
+    });
 });

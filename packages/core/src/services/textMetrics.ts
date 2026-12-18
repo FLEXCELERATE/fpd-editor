@@ -148,8 +148,8 @@ export const STATE_LABEL_BLOCK_H = 35;
  * clear of the shape's whole horizontal span. That matters for routing: ports
  * are spread across a side, so a state with two connections on its top edge has
  * a port left of its centre. Anything of the label reaching into the shape's x
- * range would sit under such a port — which not only drew the edge across its
- * own label but could make the port unreachable for the router entirely.
+ * range would sit under such a port: the edge would cross its own label, or the
+ * router would find the port blocked altogether.
  */
 export const STATE_LABEL_GAP = 6;
 
@@ -182,20 +182,22 @@ export function measureLines(lines: string[], fontSize: number): number {
     return widest;
 }
 
+/** Below this size text in a box is not legible; it is never set smaller. */
+const MIN_BOX_FONT_SIZE = 7;
+
 /**
  * Fit several pieces of text (typically an id and a name) into a box.
  *
  * Wrapping is tried first and the font size is only reduced when wrapping alone
- * cannot make the text fit. The previous behaviour shrank the font immediately,
- * which rendered a two-word operator name at 7px inside a box with two thirds of
- * its height unused.
+ * cannot make the text fit: shrinking first would set a two-word operator name
+ * at the smallest size inside a box with two thirds of its height unused. Text
+ * that fits at no size is set at the smallest and left to overflow.
  */
 export function fitBoxText(
     parts: string[],
     maxWidth: number,
     maxHeight: number,
     defaultSize: number,
-    minSize: number = 7,
 ): { lines: string[]; fontSize: number; lineHeight: number } {
     const wrapAll = (size: number): string[] => {
         const lines: string[] = [];
@@ -206,7 +208,7 @@ export function fitBoxText(
         return lines;
     };
 
-    for (let size = defaultSize; size >= minSize; size -= 0.5) {
+    for (let size = defaultSize; size >= MIN_BOX_FONT_SIZE; size -= 0.5) {
         const lines = wrapAll(size);
         const lineHeight = size * 1.2;
         if (measureLines(lines, size) <= maxWidth && lines.length * lineHeight <= maxHeight) {
@@ -214,8 +216,8 @@ export function fitBoxText(
         }
     }
 
-    const lines = wrapAll(minSize);
-    return { lines, fontSize: minSize, lineHeight: minSize * 1.2 };
+    const lines = wrapAll(MIN_BOX_FONT_SIZE);
+    return { lines, fontSize: MIN_BOX_FONT_SIZE, lineHeight: MIN_BOX_FONT_SIZE * 1.2 };
 }
 
 /**

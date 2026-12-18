@@ -8,7 +8,6 @@ import {
     orthogonalWaypoints,
     computeRouting,
     computeContentBounds,
-    autoFontSize,
 } from '../routing';
 import { LayoutElement, LayoutConnection } from '../layout';
 
@@ -466,34 +465,6 @@ describe('computeContentBounds', () => {
     });
 });
 
-describe('autoFontSize', () => {
-    it('returns the default size when the text fits', () => {
-        expect(autoFontSize(['ab'], 200, 14)).toBe(14);
-    });
-
-    it('shrinks the size when the text is too wide', () => {
-        const size = autoFontSize(['a'.repeat(40)], 100, 14);
-        expect(size).toBeLessThan(14);
-        expect(size).toBeGreaterThanOrEqual(7);
-    });
-
-    it('never goes below the minimum size', () => {
-        expect(autoFontSize(['a'.repeat(1000)], 100, 14, 7)).toBe(7);
-    });
-
-    it('uses the longest line to decide', () => {
-        const short = autoFontSize(['ab'], 100, 14);
-        const mixed = autoFontSize(['ab', 'a'.repeat(40)], 100, 14);
-        expect(short).toBe(14);
-        expect(mixed).toBeLessThan(14);
-    });
-
-    it('returns the default size for empty lines', () => {
-        expect(autoFontSize([''], 100, 14)).toBe(14);
-        expect(autoFontSize([], 100, 14)).toBe(14);
-    });
-});
-
 // ---------------------------------------------------------------------------
 // Flow kinds are told apart by their routing, not by colour
 // ---------------------------------------------------------------------------
@@ -709,8 +680,8 @@ describe('port stubs stay perpendicular to the box edge', () => {
     }
 
     it('enters a side port horizontally even when a detour is needed', () => {
-        // The stub used to collapse when a grid line coincided with the port,
-        // leaving the vertical segment before it as the last one.
+        // The stub must not collapse when a grid line coincides with the port,
+        // which would leave the vertical segment before it as the last one.
         const source = makeEl('src', 0, 0, 150, 80);
         const blocker = makeEl('blocker', 40, 150, 200, 60);
         const target = makeEl('tgt', 300, 260, 60, 50);
