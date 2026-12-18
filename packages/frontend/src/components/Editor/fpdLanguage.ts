@@ -9,6 +9,7 @@ import {
     CONNECTION_OPERATORS,
     END_DELIMITER,
     KEYWORDS,
+    CHARACTERISTIC_WORD,
     LAYOUT_WORD,
     PLACEMENT_ANNOTATIONS,
     START_DELIMITER,
@@ -65,6 +66,12 @@ export const fpdLanguageDefinition: monaco.languages.IMonarchLanguage = {
             // `layout` opens the layout block only in front of `{`; everywhere
             // else it is an id like any other.
             [new RegExp(`${LAYOUT_WORD}(?=\\s*\\{)`), 'keyword.element'],
+            // `characteristic` starts its statement only in front of an element
+            // id and a string; everywhere else it is an identifier too.
+            [
+                new RegExp(`${CHARACTERISTIC_WORD}(?=\\s+[\\p{L}_][\\p{L}0-9_]*\\s+")`, 'u'),
+                'keyword.element',
+            ],
             [
                 new RegExp(`[\\p{L}_](?:${LETTER_OR_DIGIT}|_)*`, 'u'),
                 {

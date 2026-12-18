@@ -67,6 +67,40 @@ export interface Usage {
     systemId?: string;
 }
 
+/** A value with its unit, as text: the standard does not restrict what a value is. */
+export interface CharacteristicValue {
+    value: string;
+    unit?: string;
+}
+
+/** A range in which a characteristic is valid; either side may be open. */
+export interface ValidityLimit {
+    limitType?: string;
+    from?: number;
+    to?: number;
+}
+
+/**
+ * A characteristic of a state, process operator or technical resource
+ * (VDI 3682 Part 2): what it is (`category`), its values (the descriptive
+ * element) and how it relates to other things (the relational element).
+ * `category.uniqueIdent` is empty unless the document names one.
+ */
+export interface Characteristic {
+    /** Id of the element it belongs to. */
+    elementRef: string;
+    category: Identification;
+    valueDeterminationProcess?: string;
+    representivity?: string;
+    setpoint?: CharacteristicValue;
+    validityLimits?: ValidityLimit[];
+    actualValues?: CharacteristicValue[];
+    view?: string;
+    model?: string;
+    regulations?: string;
+    lineNumber?: number;
+}
+
 /**
  * The sub-process that details a process operator (the block written after it).
  * Its elements and connections carry the operator's id as `systemId`.

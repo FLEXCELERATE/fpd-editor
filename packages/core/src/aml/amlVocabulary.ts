@@ -14,6 +14,7 @@ export const SYSTEM_UNIT_LIB = 'VDI_FPD_SystemUnitClassLib';
 export const ROLE_LIB = 'VDI_FPD_RoleClassLib';
 export const INTERFACE_LIB = 'VDI_FPD_InterfaceClassLib';
 export const IDENTIFICATION_TYPE = 'VDI_FPD_AttributeTypeLib/FPD_Identification';
+export const CHARACTERISTIC_TYPE = 'VDI_FPD_AttributeTypeLib/FPD_Characteristic';
 
 const BASE_ALIAS = 'AutomationMLBaseLibrariesAMLEd22_11_0';
 export const BASE_ROLE = `${BASE_ALIAS}@AutomationMLBaseRoleClassLib/AutomationMLBaseRole`;

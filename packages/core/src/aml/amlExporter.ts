@@ -29,6 +29,7 @@
 
 import type {
     Bounds,
+    Characteristic,
     Flow,
     LayoutPoint,
     ProcessOperator,
@@ -41,11 +42,11 @@ import { boundaryStates, subProcessIds } from '../models/levels';
 import { computeLevelLayout, type DiagramLayout } from '../services/layout';
 import { computeRouting } from '../services/routing';
 import { escapeXml } from '../utils';
+import { characteristicsNode } from './amlCharacteristics';
 import { uuidV5 } from './amlIds';
 import { VDI_FPD_LIBRARIES_XML } from './amlLibraries';
 import {
     BASE_ROLE,
-    CHARACTERISTICS,
     CROSS_FLOW_ATTRIBUTE,
     CROSS_FLOW_INCOMING,
     CROSS_FLOW_ORDER,
@@ -149,6 +150,8 @@ interface ExportContext {
     /** Referring state id -> the flow between systems its refObj stands for. */
     crossFlows: ReadonlyMap<string, CrossFlow>;
     geometry: Geometry;
+    /** Element id -> its characteristics. */
+    characteristics: ReadonlyMap<string, Characteristic[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +177,11 @@ class Guids {
     /** The copy of a state in the sub-process of `operatorId`. */
     copy(stateId: string, operatorId: string): string {
         return this.guid('element', stateId, 'in', operatorId);
+    }
+
+    /** The n-th characteristic (from 1) of an element. */
+    characteristic(elementId: string, n: number): string {
+        return this.guid('characteristic', elementId, String(n));
     }
 
     subProcess(operatorId: string): string {
@@ -726,7 +734,11 @@ function elementNode(
     const parts = partsOf(el, level, isCopy, ctx);
     return internalElement(name, id, parts.className, [
         identification(el.identification, id, name, el.identification.shortName ?? el.id),
-        attribute(CHARACTERISTICS, 'xs:string'),
+        // A copy shows a state of an outer level; its characteristics stand
+        // at the state itself.
+        characteristicsNode(isCopy ? [] : (ctx.characteristics.get(el.id) ?? []), (i) =>
+            ctx.ids.characteristic(el.id, i + 1),
+        ),
         viewInformation(ctx.geometry.boundsOf(el.id, level)),
         ...parts.attributes,
         ...ports.of(el.id),
@@ -857,7 +869,20 @@ export function buildAml(
     const geometry = collectGeometry(model, diagram, levels.subProcesses);
     const processes = listProcesses(model, levels, title);
 
-    const ctx: ExportContext = { ids, levels, connections: byLevel, crossFlows, geometry };
+    const characteristics = new Map<string, Characteristic[]>();
+    for (const c of model.characteristics ?? []) {
+        const list = characteristics.get(c.elementRef);
+        if (list) list.push(c);
+        else characteristics.set(c.elementRef, [c]);
+    }
+    const ctx: ExportContext = {
+        ids,
+        levels,
+        connections: byLevel,
+        crossFlows,
+        geometry,
+        characteristics,
+    };
     const hierarchies = hierarchyNodes(processes, title, ctx);
     return { xml: serializeDocument(title, hierarchies, options), warnings };
 }

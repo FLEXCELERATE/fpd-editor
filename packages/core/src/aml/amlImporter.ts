@@ -7,12 +7,17 @@
  * exporter writes around elements that stand outside every system, and except
  * a process that details a process operator: that one becomes the block of its
  * operator. The states such a sub-process shares with the outer level stand in
- * it as copies; they are led back to the state they are a view of. What the FPD
- * text cannot hold yet is reported as a warning instead of being dropped
- * silently: characteristics.
+ * it as copies; they are led back to the state they are a view of. What could
+ * not be taken over is reported as a warning instead of being dropped silently.
  */
 
-import type { FlowType, LayoutPoint, StatePlacement, StateType } from '../models/fpdModel';
+import type {
+    Characteristic,
+    FlowType,
+    LayoutPoint,
+    StatePlacement,
+    StateType,
+} from '../models/fpdModel';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { exportText } from '../export/textExporter';
 import {
@@ -23,6 +28,7 @@ import {
 } from '../parser/syntax';
 import { dict } from '../utils';
 import { XmlElement, parseXml, findChildren } from '../xml/miniXml';
+import { readCharacteristics, sameCharacteristics } from './amlCharacteristics';
 import { normalizeAmlId } from './amlIds';
 import { buildLayout } from './amlImportLayout';
 import type {
@@ -36,7 +42,6 @@ import type {
 } from './amlImportTypes';
 import { ProcessTree, findProcesses } from './amlProcessTree';
 import {
-    CHARACTERISTICS,
     CROSS_FLOW_ATTRIBUTE,
     CROSS_FLOW_INCOMING,
     CROSS_FLOW_ORDER,
@@ -120,8 +125,10 @@ interface ImportState {
     warnings: string[];
     /** Names of the sub-processes that became systems of their own. */
     looseSubProcesses: string[];
-    /** How many elements have characteristics, which are not imported. */
-    withCharacteristics: number;
+    /** Element id -> its characteristics, for comparing with those on its copies. */
+    characteristics: Map<string, Characteristic[]>;
+    /** How many copies of a state carry other characteristics than the state. */
+    differingCopies: number;
     /** How many links join an FPD element with something outside the FPD model. */
     foreignLinks: number;
 }
@@ -327,6 +334,15 @@ function readCopy(
     };
     register(state, copy);
     readPorts(ie, copy, state);
+    // A copy may repeat the characteristics of its state. Where it says
+    // something else, that is lost: the state is one object.
+    const onCopy = readCharacteristics(ie, original.id);
+    if (
+        onCopy.length > 0 &&
+        !sameCharacteristics(onCopy, state.characteristics.get(original.id) ?? [])
+    ) {
+        state.differingCopies++;
+    }
 }
 
 function readCrossFlowNote(ie: XmlElement): CrossFlowNote | undefined {
@@ -414,8 +430,10 @@ function readElement(
     if (crossFlow) element.crossFlow = crossFlow;
     register(state, element);
 
-    if (attributeOf(ie, CHARACTERISTICS)?.children.some((c) => c.tag === 'Attribute')) {
-        state.withCharacteristics++;
+    const characteristics = readCharacteristics(ie, id);
+    if (characteristics.length > 0) {
+        state.characteristics.set(id, characteristics);
+        (state.model.characteristics ??= []).push(...characteristics);
     }
     readPorts(ie, element, state);
 }
@@ -719,10 +737,10 @@ function collectWarnings(state: ImportState): string[] {
                 `document, or already has a sub-process`,
         );
     }
-    if (state.withCharacteristics > 0) {
+    if (state.differingCopies > 0) {
         warnings.push(
-            `Characteristics are not supported yet: those of ${state.withCharacteristics} ` +
-                `element(s) were not imported`,
+            `${state.differingCopies} state(s) carry other characteristics in a sub-process ` +
+                `than on the level they come from: those of the sub-process were not imported`,
         );
     }
     if (state.foreignLinks > 0) {
@@ -781,7 +799,8 @@ export function importAml(content: string): {
         portById: new Map(),
         warnings: [],
         looseSubProcesses: [],
-        withCharacteristics: 0,
+        characteristics: new Map(),
+        differingCopies: 0,
         foreignLinks: 0,
     };
     for (const processNode of tree.processNodes) {

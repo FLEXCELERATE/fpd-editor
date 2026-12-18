@@ -1,0 +1,37 @@
+@startfpd
+title "Heating (characteristics)"
+
+// A small process with characteristics: what an element is described by,
+// beyond its name. They are not drawn; AutomationML export carries them.
+
+system "Heating" {
+  product P1 "Cold water"
+  product P2 "Hot water"
+  energy E1 "Steam"
+  information I1 "Outlet temperature"
+  process_operator O1 "Heating"
+  technical_resource T1 "Plate heat exchanger"
+
+  // Short form: name = setpoint "unit"
+  characteristic P1 "Temperature" = 15 "°C"
+  characteristic P2 "Temperature" = 80 "°C"
+  characteristic T1 "Number of plates" = 40
+
+  // Long form: the fields in the block are all optional
+  characteristic O1 "Heat output" = 250 "kW" {
+    short "HeatOutput"
+    determination "Specification"
+    representivity "Setpoint"
+    limit "operating range" from 50 to 300
+    actual 238 "kW"
+  }
+  characteristic O1 "Mode" = "automatic"
+
+  P1 --> O1
+  E1 --> O1
+  O1 --> P2
+  O1 --> I1
+  O1 <..> T1
+}
+
+@endfpd

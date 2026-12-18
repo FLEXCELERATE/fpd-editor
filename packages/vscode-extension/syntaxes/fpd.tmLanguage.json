@@ -127,6 +127,15 @@
                         }
                     },
                     "comment": "layout opens the layout block only as the first word of a line in front of {. Anywhere else it is an identifier."
+                },
+                {
+                    "match": "^\\s*(characteristic)(?=\\s+[\\p{L}_][\\p{L}0-9_]*\\s+\")",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.characteristic.fpd"
+                        }
+                    },
+                    "comment": "characteristic starts its statement only as the first word of a line in front of an element id and a string. Anywhere else it is an identifier."
                 }
             ]
         },

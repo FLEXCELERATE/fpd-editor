@@ -12,6 +12,9 @@ export type {
     Flow,
     Usage,
     SystemLimit,
+    Characteristic,
+    CharacteristicValue,
+    ValidityLimit,
     Bounds,
     LayoutPoint,
     ModelLayout,
@@ -26,6 +29,7 @@ export { createProcessModel } from './models/processModel';
 
 // The language
 export {
+    CHARACTERISTIC_WORD,
     CONNECTION_OPERATORS,
     ELEMENT_KEYWORDS,
     END_DELIMITER,
