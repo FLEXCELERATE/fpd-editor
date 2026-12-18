@@ -107,6 +107,13 @@ export function buildXml(model: ProcessModel): XmlExportResult {
                 `only, without the detail of ${names.join(', ')}`,
         );
     }
+    const characteristics = model.characteristics?.length ?? 0;
+    if (characteristics > 0) {
+        warnings.push(
+            `Characteristics are not written to VDI 3682 XML: ${characteristics} ` +
+                `characteristic(s) were left out`,
+        );
+    }
     return { xml: topLevelXml(topLevel(model)), warnings };
 }
 

@@ -338,7 +338,7 @@ test('a model survives AutomationML export and import, twice', async ({ page }) 
 // ---- 11. AutomationML: what was left out is said ----
 
 test('AutomationML import and export say what they left out', async ({ page }) => {
-    // A file with characteristics, which the text does not hold.
+    // A file with links to elements outside the process description.
     const decomposed = readFileSync(
         'packages/core/src/aml/__tests__/fixtures/Showcase-A-WaermetauscherMitRegelung.aml',
     );
@@ -350,12 +350,14 @@ test('AutomationML import and export say what they left out', async ({ page }) =
         await fileChooser.setFiles({ name, mimeType: 'text/plain', buffer });
         await waitForDiagram(page);
     };
-    const note = page.getByText('Characteristics are not supported yet');
+    const note = page.getByText('link(s) to elements outside the process description');
 
     await importThroughToolbar('showcase.aml', decomposed);
     await expect(page.locator('.error-panel--warning')).toContainText(
-        'Characteristics are not supported yet',
+        '2 link(s) to elements outside the process description were not imported',
     );
+    // Its characteristics are taken over into the text.
+    await expect(page.locator('.monaco-editor').first()).toContainText('characteristic');
 
     // Four flows between two systems: the fourth has no place in AutomationML.
     const crossed = Buffer.from(

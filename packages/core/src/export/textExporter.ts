@@ -1,6 +1,13 @@
 /** Text exporter that converts ProcessModel back to FPD text syntax. */
 
-import { Bounds, ModelLayout, StateType, createModelLayout } from '../models/fpdModel';
+import {
+    Bounds,
+    Characteristic,
+    CharacteristicValue,
+    ModelLayout,
+    StateType,
+    createModelLayout,
+} from '../models/fpdModel';
 import { ProcessModel } from '../models/processModel';
 import { subProcessIds } from '../models/levels';
 
@@ -107,17 +114,82 @@ function exportConnections(
     return lines;
 }
 
+/** A string of a characteristic: one line, no double quotes (the lexer has no escape). */
+function quoted(text: string): string {
+    return `"${text.replace(/\s+/g, ' ').replace(/"/g, "'").trim()}"`;
+}
+
+/** Bare where the lexer reads it back as the same text, quoted otherwise. */
+function valueText(value: string): string {
+    return /^-?\d+(\.\d+)?$/.test(value) ? value : quoted(value);
+}
+
+function valueWithUnit(v: CharacteristicValue): string {
+    return v.unit !== undefined && v.unit !== ''
+        ? `${valueText(v.value)} ${quoted(v.unit)}`
+        : valueText(v.value);
+}
+
+function exportCharacteristic(c: Characteristic, indent: string): string[] {
+    let head = `${indent}characteristic ${c.elementRef} ${quoted(c.category.longName ?? '')}`;
+    if (c.setpoint) {
+        head += ` = ${valueWithUnit(c.setpoint)}`;
+    }
+    const inner = `${indent}  `;
+    const body: string[] = [];
+    const field = (word: string, value: string | undefined): void => {
+        if (value !== undefined && value !== '') body.push(`${inner}${word} ${quoted(value)}`);
+    };
+    field('short', c.category.shortName);
+    field('version', c.category.versionNumber);
+    field('revision', c.category.revisionNumber);
+    field('determination', c.valueDeterminationProcess);
+    field('representivity', c.representivity);
+    for (const limit of c.validityLimits ?? []) {
+        let line = `${inner}limit`;
+        if (limit.limitType) line += ` ${quoted(limit.limitType)}`;
+        if (limit.from !== undefined) line += ` from ${valueText(String(limit.from))}`;
+        if (limit.to !== undefined) line += ` to ${valueText(String(limit.to))}`;
+        body.push(line);
+    }
+    for (const actual of c.actualValues ?? []) {
+        body.push(`${inner}actual ${valueWithUnit(actual)}`);
+    }
+    field('view', c.view);
+    field('model', c.model);
+    field('regulation', c.regulations);
+    return body.length > 0 ? [`${head} {`, ...body, `${indent}}`] : [head];
+}
+
+/** Characteristics of the elements declared in one system (or in none). */
+function exportCharacteristics(
+    model: ProcessModel,
+    systemId: string | undefined,
+    indent: string,
+): string[] {
+    if (!model.characteristics) {
+        return [];
+    }
+    const here = new Set<string>();
+    for (const el of [...model.states, ...model.processOperators, ...model.technicalResources]) {
+        if (el.systemId === systemId) here.add(el.id);
+    }
+    return model.characteristics
+        .filter((c) => here.has(c.elementRef))
+        .flatMap((c) => exportCharacteristic(c, indent));
+}
+
 function exportElementsForSystem(
     model: ProcessModel,
     systemId: string | undefined,
     indent: string,
 ): string[] {
-    const declarations = exportDeclarations(model, systemId, indent);
-    const connections = exportConnections(model, systemId, indent);
-    if (declarations.length > 0 && connections.length > 0) {
-        return [...declarations, '', ...connections];
-    }
-    return [...declarations, ...connections];
+    const parts = [
+        exportDeclarations(model, systemId, indent),
+        exportCharacteristics(model, systemId, indent),
+        exportConnections(model, systemId, indent),
+    ].filter((part) => part.length > 0);
+    return parts.flatMap((part, i) => (i === 0 ? part : ['', ...part]));
 }
 
 /** Coordinates with at most two decimals and no trailing zeros. */
@@ -285,6 +357,11 @@ export function exportText(model: ProcessModel): string {
         if (looseDeclarations.length > 0) {
             lines.push(...looseDeclarations);
             lines.push('');
+            const looseCharacteristics = exportCharacteristics(model, undefined, '');
+            if (looseCharacteristics.length > 0) {
+                lines.push(...looseCharacteristics);
+                lines.push('');
+            }
         }
 
         for (const sl of model.systemLimits) {

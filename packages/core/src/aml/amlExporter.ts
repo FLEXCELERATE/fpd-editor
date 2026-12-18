@@ -29,6 +29,8 @@
 
 import type {
     Bounds,
+    Characteristic,
+    CharacteristicValue,
     Flow,
     Identification,
     ProcessOperator,
@@ -94,6 +96,7 @@ const SUC = 'VDI_FPD_SystemUnitClassLib';
 const ROLE = 'VDI_FPD_RoleClassLib';
 const IFACE = 'VDI_FPD_InterfaceClassLib';
 const IDENTIFICATION_TYPE = 'VDI_FPD_AttributeTypeLib/FPD_Identification';
+const CHARACTERISTIC_TYPE = 'VDI_FPD_AttributeTypeLib/FPD_Characteristic';
 
 const STATE_CLASS: Record<string, string> = {
     product: 'FPD_Product',
@@ -205,6 +208,82 @@ function identification(
     ]);
 }
 
+/**
+ * The `Characteristics` container of an element. Each characteristic is an
+ * attribute of the library's FPD_Characteristic type; several limits or actual
+ * values are numbered from the second one on, as CAEX wants sibling names
+ * unique (`validityLimit`, `validityLimit_2`).
+ */
+function characteristicsNode(list: Characteristic[], uniqueIdent: (index: number) => string): Node {
+    const text = (name: string, value: string | undefined): Node =>
+        attribute(name, 'xs:string', undefined, value);
+    const nth = (name: string, i: number): string => (i === 0 ? name : `${name}_${i + 1}`);
+    const valueNode = (name: string, v: CharacteristicValue | undefined): Node =>
+        attribute(name, 'xs:string', undefined, undefined, [
+            text('value', v?.value),
+            text('unit', v?.unit),
+        ]);
+    return attribute(
+        'Characteristics',
+        'xs:string',
+        undefined,
+        undefined,
+        list.map((c, i) =>
+            attribute(`Characteristic_${i + 1}`, 'xs:string', CHARACTERISTIC_TYPE, undefined, [
+                attribute('Category', 'xs:string', IDENTIFICATION_TYPE, undefined, [
+                    text('uniqueIdent', c.category.uniqueIdent || uniqueIdent(i)),
+                    text('longName', c.category.longName),
+                    text('shortName', c.category.shortName),
+                    text('versionNumber', c.category.versionNumber ?? '1.0'),
+                    text('revisionNumber', c.category.revisionNumber ?? '0'),
+                ]),
+                attribute('DescriptiveElement', 'xs:string', undefined, undefined, [
+                    text('valueDeterminationProcess', c.valueDeterminationProcess),
+                    text('representivity', c.representivity),
+                    valueNode('setpointValue', c.setpoint),
+                    attribute(
+                        'validityLimits',
+                        'xs:string',
+                        undefined,
+                        undefined,
+                        (c.validityLimits ?? []).map((limit, n) =>
+                            attribute(nth('validityLimit', n), 'xs:string', undefined, undefined, [
+                                text('limitType', limit.limitType),
+                                attribute(
+                                    'from',
+                                    'xs:double',
+                                    undefined,
+                                    limit.from === undefined ? undefined : String(limit.from),
+                                ),
+                                attribute(
+                                    'to',
+                                    'xs:double',
+                                    undefined,
+                                    limit.to === undefined ? undefined : String(limit.to),
+                                ),
+                            ]),
+                        ),
+                    ),
+                    attribute(
+                        'actualValues',
+                        'xs:string',
+                        undefined,
+                        undefined,
+                        (c.actualValues ?? []).map((actual, n) =>
+                            valueNode(nth('actualValue', n), actual),
+                        ),
+                    ),
+                ]),
+                attribute('RelationalElement', 'xs:string', undefined, undefined, [
+                    text('view', c.view),
+                    text('model', c.model),
+                    text('regulationsForRelationalGeneration', c.regulations),
+                ]),
+            ]),
+        ),
+    );
+}
+
 function viewInformation(b: Bounds | undefined): Node {
     return attribute('ViewInformation', 'xs:string', `${DD}/DD_Bounds`, undefined, [
         point('position', b ? [b.x, b.y] : undefined),
@@ -289,6 +368,12 @@ export function buildAml(
         ...model.technicalResources,
     ];
     const elementById = new Map<string, AnyElement>(elements.map((el) => [el.id, el]));
+    const characteristicsOf = new Map<string, Characteristic[]>();
+    for (const c of model.characteristics ?? []) {
+        const list = characteristicsOf.get(c.elementRef);
+        if (list) list.push(c);
+        else characteristicsOf.set(c.elementRef, [c]);
+    }
     const operatorIds = new Set(model.processOperators.map((po) => po.id));
     const stateById = new Map<string, State>(model.states.map((s) => [s.id, s]));
     const elementSystem = new Map<string, string | undefined>(
@@ -624,7 +709,11 @@ export function buildAml(
             const shortName = el.identification.shortName ?? el.id;
             const body: Node[] = [
                 identification(el.identification, id, name, shortName),
-                attribute('Characteristics', 'xs:string'),
+                // A copy shows a state of an outer level; its characteristics
+                // stand at the state itself.
+                characteristicsNode(copy ? [] : (characteristicsOf.get(el.id) ?? []), (i) =>
+                    guid('characteristic', el.id, String(i + 1)),
+                ),
                 viewInformation(elementBounds.get(boundsKey(el.id, level))),
             ];
             let className: string;

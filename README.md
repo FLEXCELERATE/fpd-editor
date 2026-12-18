@@ -235,6 +235,37 @@ system "Module" {
 
 Each level is a diagram of its own. An operator with a sub-process carries a small `+` mark; a double-click opens its level, the path above the diagram (or `Esc`) leads back. This works the same in the VS Code preview.
 
+### Characteristics
+
+A characteristic describes an element: a state, a process operator or a technical resource (VDI 3682 Part 2). It is a statement of its own that names the element, so it can stand anywhere after or before the declaration. The short form gives the name, the setpoint value and its unit:
+
+```fpd
+product P2 "Hot water"
+process_operator O1 "Heating"
+
+characteristic P2 "Temperature" = 80 "°C"
+characteristic O1 "Mode" = "automatic"
+```
+
+A value is a number or a quoted text. Everything else the standard knows goes into a block after the statement; every line of it is optional:
+
+```fpd
+characteristic O1 "Heating rate" = 5 "K/min" {
+  short "HeatRate"                        // short name
+  version "2.1"                           // default 1.0
+  revision "3"                            // default 0
+  determination "Specification"           // how the value is determined
+  representivity "Setpoint"
+  limit "operating range" from 0 to 10    // validity limit; type, from and to are optional
+  actual 4.8 "K/min"                      // an actual value; may be repeated
+  view "Process"                          // relational element
+  model "Linear"
+  regulation "DIN 1234"
+}
+```
+
+Characteristics are not drawn in the diagram. AutomationML export and import carry them.
+
 ### Layout Block
 
 The diagram is laid out automatically. A `layout` block pins positions where the drawing has to stay as it is, for example after importing an AutomationML file that was drawn in another tool. Everything the block does not mention is still placed and routed automatically.
@@ -293,7 +324,7 @@ PO1 <..> TR1
 
 ### Industry Example: FLEXCELERATE DosingModule_v01
 
-The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd); [docs/examples/dosing-module-decomposed.fpd](docs/examples/dosing-module-decomposed.fpd) is the same module with the operator "Storing" detailed by a sub-process. [docs/examples/dosing-module-three-levels.fpd](docs/examples/dosing-module-three-levels.fpd) shows it on three levels: two coarse steps "Storage" and "Dosing", the operators of the module below them, and "Storing" detailed once more.
+The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd); [docs/examples/dosing-module-decomposed.fpd](docs/examples/dosing-module-decomposed.fpd) is the same module with the operator "Storing" detailed by a sub-process. [docs/examples/dosing-module-three-levels.fpd](docs/examples/dosing-module-three-levels.fpd) shows it on three levels: two coarse steps "Storage" and "Dosing", the operators of the module below them, and "Storing" detailed once more. [docs/examples/heating-characteristics.fpd](docs/examples/heating-characteristics.fpd) is a small example with characteristics.
 
 ```fpd
 @startfpd
@@ -348,8 +379,8 @@ This example demonstrates a typical modular process module as used in pharmaceut
 
 ## Export Formats
 
-- **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682). Holds the top level only; the export says so when the model has sub-processes
-- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in three attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation), `FPDEditor_Flow` (direction, kind and drawn line of a flow between systems) and `FPDEditor_NoSystem` (marks the process that holds the elements standing outside every system). A sub-process is written as a process of its own in the same hierarchy: its `refObj` names the process operator it details, the operator's `refProcess` names it, and the states of the outer level it uses stand in it as copies whose `refObj` names the state they show. On import such a process becomes the block of its operator again and the copies become the states themselves, whether the file was written here, by the FPD plugin or by the reference mapper. A model exported and imported again is unchanged, drawing included. A state can refer to one state of another system only, so a flow between two systems whose states both already refer elsewhere is left out; the export says so (CLI output, a notice in the web app and in VS Code, the `X-FPD-Warnings` response header of the backend). Import is supported as well; characteristics are not imported yet, and the import says what it left out
+- **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682). Characteristics are not written; the export says so. Holds the top level only; the export says so when the model has sub-processes
+- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in three attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation), `FPDEditor_Flow` (direction, kind and drawn line of a flow between systems) and `FPDEditor_NoSystem` (marks the process that holds the elements standing outside every system). A sub-process is written as a process of its own in the same hierarchy: its `refObj` names the process operator it details, the operator's `refProcess` names it, and the states of the outer level it uses stand in it as copies whose `refObj` names the state they show. On import such a process becomes the block of its operator again and the copies become the states themselves, whether the file was written here, by the FPD plugin or by the reference mapper. A model exported and imported again is unchanged, drawing included. A state can refer to one state of another system only, so a flow between two systems whose states both already refer elsewhere is left out; the export says so (CLI output, a notice in the web app and in VS Code, the `X-FPD-Warnings` response header of the backend). Characteristics are written as attributes of the library type `FPD_Characteristic` and read again; their unique ids are written anew on export, like those of the elements. Import is supported as well, and it says what it left out
 - **PDF** — Document export with diagram rendering. From the CLI and VS Code: one page per level, the process first and then each sub-process. From the web app: the level that is shown
 - **SVG** — Scalable vector graphic of the diagram: the level that is shown in the web app, the top level from the CLI and VS Code (`fpd render --level <operator>` draws one sub-process)
 - **PNG** — Raster image of the level that is shown

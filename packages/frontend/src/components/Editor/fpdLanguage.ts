@@ -17,6 +17,7 @@ export const fpdLanguageDefinition: monaco.languages.IMonarchLanguage = {
         'title',
         'system',
         'layout',
+        'characteristic',
     ],
 
     controlKeywords: ['startfpd', 'endfpd'],
