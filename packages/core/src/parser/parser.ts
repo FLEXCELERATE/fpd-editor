@@ -1,10 +1,12 @@
 /** Parser that converts a token stream into a ProcessModel. */
 
+import { dict } from '../utils';
 import {
     Bounds,
+    Characteristic,
+    CharacteristicValue,
     createModelLayout,
     Flow,
-    FlowType,
     Identification,
     LayoutPoint,
     ModelLayout,
@@ -14,37 +16,32 @@ import {
     SystemLimit,
     TechnicalResource,
     Usage,
+    ValidityLimit,
 } from '../models/fpdModel';
-import { STATE_TYPE_MAP as STATE_KEYWORD_MAP } from '../models/constants';
+import type { DiagnosticSeverity } from '../models/diagnostic';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { Lexer, Token } from './lexer';
-import { ELEMENT_KEYWORDS, LAYOUT_WORD, TokenType } from './syntax';
+import {
+    CHARACTERISTIC_WORD,
+    ELEMENT_KEYWORDS,
+    FLOW_OPERATORS,
+    FLOW_TOKEN_TYPES,
+    GENERATED_SYSTEM_PREFIX,
+    LAYOUT_WORD,
+    PROCESS_OPERATOR_KEYWORD,
+    TECHNICAL_RESOURCE_KEYWORD,
+    TokenType,
+    USAGE_OPERATOR,
+    isGeneratedSystemId,
+    stateTypeOf,
+} from './syntax';
 
-export class ParseError extends Error {
-    line: number;
-    column: number;
-
-    constructor(message: string, line: number = 0, column: number = 0) {
-        super(`Line ${line}, Col ${column}: ${message}`);
-        this.line = line;
-        this.column = column;
-    }
+/** How the connection a token stands for is written; undefined for any other token. */
+function operatorText(type: TokenType): string | undefined {
+    if (type === TokenType.USAGE) return USAGE_OPERATOR;
+    const flowType = FLOW_TOKEN_TYPES.get(type);
+    return flowType !== undefined ? FLOW_OPERATORS[flowType] : undefined;
 }
-
-/** Maps connection token types to FlowType values */
-const FLOW_TOKEN_MAP: ReadonlyMap<TokenType, FlowType> = new Map([
-    [TokenType.FLOW, 'flow'],
-    [TokenType.ALTERNATIVE_FLOW, 'alternativeFlow'],
-    [TokenType.PARALLEL_FLOW, 'parallelFlow'],
-]);
-
-/** Connection operators as written in the text, by token type. */
-const OPERATOR_TEXT: ReadonlyMap<TokenType, string> = new Map([
-    [TokenType.FLOW, '-->'],
-    [TokenType.ALTERNATIVE_FLOW, '-.->'],
-    [TokenType.PARALLEL_FLOW, '==>'],
-    [TokenType.USAGE, '<..>'],
-]);
 
 /**
  * One entry of the `layout` block, resolved against the model after parsing.
@@ -55,16 +52,6 @@ type LayoutEntry =
     | { kind: 'level'; id: string; line: number }
     | { kind: 'system'; label: string; ordinal?: number; numbers: number[]; line: number }
     | { kind: 'connection'; key: string; ordinal?: number; numbers: number[]; line: number };
-
-/** Maps annotation strings to StatePlacement values */
-const ANNOTATION_MAP: Record<string, StatePlacement> = {
-    '@boundary': 'boundary',
-    '@boundary-top': 'boundary-top',
-    '@boundary-bottom': 'boundary-bottom',
-    '@boundary-left': 'boundary-left',
-    '@boundary-right': 'boundary-right',
-    '@internal': 'internal',
-};
 
 export class FpdParser {
     private source: string;
@@ -87,7 +74,7 @@ export class FpdParser {
     parse(): ProcessModel {
         const lexer = new Lexer(this.source);
         this.tokens = lexer.tokenize();
-        this.model.errors.push(...lexer.errors);
+        this.model.diagnostics.push(...lexer.errors);
         this.pos = 0;
 
         this.skipTrivial();
@@ -102,9 +89,11 @@ export class FpdParser {
         if (this.check(TokenType.END_FPD)) {
             this.advance();
         } else {
-            this.model.errors.push('Missing @endfpd delimiter');
+            // Reported where the text ends, which is where the delimiter belongs.
+            this.error(this.current().line, 'Missing @endfpd delimiter');
         }
 
+        this.resolveCharacteristics();
         this.resolveLayout();
 
         return this.model;
@@ -128,7 +117,7 @@ export class FpdParser {
             } else if (ELEMENT_KEYWORDS.has(token.value)) {
                 this.parseElementDecl();
             } else {
-                this.model.errors.push(`Line ${token.line}: Unknown keyword '${token.value}'`);
+                this.error(token, `Unknown keyword '${token.value}'`);
                 this.advance();
             }
             return;
@@ -142,6 +131,12 @@ export class FpdParser {
                 this.tokens[this.pos + 1]?.type === TokenType.LBRACE
             ) {
                 this.parseLayoutBlock();
+            } else if (
+                token.value === CHARACTERISTIC_WORD &&
+                this.tokens[this.pos + 1]?.type === TokenType.IDENTIFIER &&
+                this.tokens[this.pos + 2]?.type === TokenType.STRING
+            ) {
+                this.parseCharacteristic();
             } else {
                 this.parseConnection();
             }
@@ -156,9 +151,7 @@ export class FpdParser {
 
     private parseTitle(): void {
         if (this.currentSystemId !== null) {
-            this.model.errors.push(
-                `Line ${this.current().line}: title cannot be used inside a system block`,
-            );
+            this.error(this.current(), `title cannot be used inside a system block`);
             this.advance();
             return;
         }
@@ -167,7 +160,7 @@ export class FpdParser {
             this.model.title = this.current().value;
             this.advance();
         } else {
-            this.model.errors.push(`Line ${this.current().line}: Expected string after 'title'`);
+            this.error(this.current(), `Expected string after 'title'`);
         }
     }
 
@@ -177,14 +170,12 @@ export class FpdParser {
         const systemToken = this.current();
         const outerSystemId = this.currentSystemId;
         if (outerSystemId !== null) {
-            this.model.errors.push(
-                `Line ${systemToken.line}: Nested system blocks are not supported`,
-            );
+            this.error(systemToken, `Nested system blocks are not supported`);
         }
         this.advance(); // consume 'system'
 
         if (!this.check(TokenType.STRING)) {
-            this.model.errors.push(`Line ${systemToken.line}: Expected string after 'system'`);
+            this.error(systemToken, `Expected string after 'system'`);
             return;
         }
 
@@ -192,13 +183,13 @@ export class FpdParser {
         this.advance();
 
         if (!this.check(TokenType.LBRACE)) {
-            this.model.errors.push(`Line ${systemToken.line}: Expected '{' after system name`);
+            this.error(systemToken, `Expected '{' after system name`);
             return;
         }
         this.advance(); // consume '{'
 
         this.systemCounter++;
-        const systemId = `system_${this.systemCounter}`;
+        const systemId = `${GENERATED_SYSTEM_PREFIX}${this.systemCounter}`;
 
         const ident: Identification = { uniqueIdent: systemId, longName: systemName };
         this.model.systemLimits.push({
@@ -223,14 +214,173 @@ export class FpdParser {
         if (this.check(TokenType.RBRACE)) {
             this.advance();
         } else {
-            this.model.errors.push(
-                `Line ${systemToken.line}: Missing '}' for system '${systemName}'`,
-            );
+            this.error(systemToken, `Missing '}' for system '${systemName}'`);
         }
 
         // Restore the enclosing system id (null at top level) so elements
         // following a nested block still belong to the outer system.
         this.currentSystemId = outerSystemId;
+    }
+
+    // -- Characteristics --
+
+    /**
+     * `characteristic <element> "<name>" [= <setpoint> ["<unit>"]] [{ … }]`
+     *
+     *     characteristic P1 "Temperature" = 20 "°C"
+     *     characteristic O1 "Heating rate" = 5 "K/min" {
+     *       short "HeatRate"
+     *       version "1.0"  revision "0"
+     *       determination "Specification"
+     *       representivity "Setpoint"
+     *       limit "operating range" from 0 to 10
+     *       actual 4.8 "K/min"
+     *       view "…"  model "…"  regulation "…"
+     *     }
+     *
+     * A value is a number or a string. The `=` is for the reader only. The
+     * element may be declared anywhere in the document; it is looked up once
+     * everything is read.
+     */
+    private parseCharacteristic(): void {
+        const line = this.advance().line; // consume 'characteristic'
+        const elementRef = this.advance().value;
+        const characteristic: Characteristic = {
+            elementRef,
+            category: { uniqueIdent: '', longName: this.advance().value },
+            lineNumber: line,
+        };
+        const setpoint = this.readValue();
+        if (setpoint && (setpoint.value !== '' || setpoint.unit !== undefined)) {
+            characteristic.setpoint = setpoint;
+        }
+        if (this.check(TokenType.LBRACE)) {
+            this.advance();
+            this.skipTrivial();
+            while (
+                !this.check(TokenType.RBRACE) &&
+                !this.check(TokenType.EOF) &&
+                !this.check(TokenType.END_FPD)
+            ) {
+                this.parseCharacteristicField(characteristic);
+                this.skipTrivial();
+            }
+            if (this.check(TokenType.RBRACE)) {
+                this.advance();
+            } else {
+                this.error(line, `Missing '}' for characteristic`);
+            }
+        }
+        (this.model.characteristics ??= []).push(characteristic);
+    }
+
+    /** A value and its unit: `20 "°C"`, `"open"`, `4.8`. Undefined when none follows. */
+    private readValue(): CharacteristicValue | undefined {
+        if (!this.check(TokenType.NUMBER) && !this.check(TokenType.STRING)) {
+            return undefined;
+        }
+        const value: CharacteristicValue = { value: this.advance().value };
+        if (this.check(TokenType.STRING)) {
+            value.unit = this.advance().value;
+        }
+        return value;
+    }
+
+    private parseCharacteristicField(characteristic: Characteristic): void {
+        const token = this.current();
+        if (token.type !== TokenType.IDENTIFIER) {
+            this.error(token, `Expected a field of the characteristic`);
+            this.skipLine();
+            return;
+        }
+        this.advance();
+        const text = (): string | undefined => {
+            if (this.check(TokenType.STRING) || this.check(TokenType.NUMBER)) {
+                return this.advance().value;
+            }
+            this.error(token, `Expected a value after '${token.value}'`);
+            return undefined;
+        };
+        switch (token.value) {
+            case 'short':
+                characteristic.category.shortName = text();
+                break;
+            case 'version':
+                characteristic.category.versionNumber = text();
+                break;
+            case 'revision':
+                characteristic.category.revisionNumber = text();
+                break;
+            case 'determination':
+                characteristic.valueDeterminationProcess = text();
+                break;
+            case 'representivity':
+                characteristic.representivity = text();
+                break;
+            case 'view':
+                characteristic.view = text();
+                break;
+            case 'model':
+                characteristic.model = text();
+                break;
+            case 'regulation':
+                characteristic.regulations = text();
+                break;
+            case 'actual': {
+                const value = this.readValue();
+                if (value) {
+                    (characteristic.actualValues ??= []).push(value);
+                } else {
+                    this.error(token, `Expected a value after 'actual'`);
+                }
+                break;
+            }
+            case 'limit': {
+                const limit: ValidityLimit = {};
+                if (this.check(TokenType.STRING)) {
+                    limit.limitType = this.advance().value;
+                }
+                for (const side of ['from', 'to'] as const) {
+                    const word = this.current();
+                    if (word.type !== TokenType.IDENTIFIER || word.value !== side) continue;
+                    this.advance();
+                    const n =
+                        this.check(TokenType.NUMBER) || this.check(TokenType.STRING)
+                            ? Number(this.advance().value)
+                            : NaN;
+                    if (Number.isFinite(n)) {
+                        limit[side] = n;
+                    } else {
+                        this.error(token, `Expected a number after '${side}'`);
+                        this.skipLine();
+                    }
+                }
+                (characteristic.validityLimits ??= []).push(limit);
+                break;
+            }
+            default:
+                this.error(token, `Unknown field '${token.value}' in a characteristic`);
+                this.skipLine();
+        }
+    }
+
+    /** Drop the characteristics whose element does not exist, with an error each. */
+    private resolveCharacteristics(): void {
+        const all = this.model.characteristics;
+        if (!all) {
+            return;
+        }
+        const known = all.filter((c) => {
+            if (this.elementIds.has(c.elementRef)) {
+                return true;
+            }
+            this.error(
+                c.lineNumber ?? 0,
+                `Element '${c.elementRef}' of the characteristic is not defined`,
+            );
+            return false;
+        });
+        this.model.characteristics = known.length > 0 ? known : undefined;
     }
 
     // -- Layout block --
@@ -255,14 +405,12 @@ export class FpdParser {
     private parseLayoutBlock(): void {
         const layoutToken = this.current();
         if (this.currentSystemId !== null) {
-            this.model.errors.push(
-                `Line ${layoutToken.line}: layout cannot be used inside a system block`,
-            );
+            this.error(layoutToken, `layout cannot be used inside a system block`);
         }
         this.advance(); // consume 'layout'
 
         if (!this.check(TokenType.LBRACE)) {
-            this.model.errors.push(`Line ${layoutToken.line}: Expected '{' after 'layout'`);
+            this.error(layoutToken, `Expected '{' after 'layout'`);
             return;
         }
         this.advance();
@@ -280,7 +428,7 @@ export class FpdParser {
         if (this.check(TokenType.RBRACE)) {
             this.advance();
         } else {
-            this.model.errors.push(`Line ${layoutToken.line}: Missing '}' for layout block`);
+            this.error(layoutToken, `Missing '}' for layout block`);
         }
     }
 
@@ -291,7 +439,7 @@ export class FpdParser {
         if (first.type === TokenType.KEYWORD && first.value === 'system') {
             this.advance();
             if (!this.check(TokenType.STRING)) {
-                this.model.errors.push(`Line ${line}: Expected string after 'system'`);
+                this.error(line, `Expected string after 'system'`);
                 this.skipLine();
                 return;
             }
@@ -308,19 +456,17 @@ export class FpdParser {
         }
 
         if (first.type !== TokenType.IDENTIFIER) {
-            this.model.errors.push(`Line ${line}: Expected an element, connection or system`);
+            this.error(line, `Expected an element, connection or system`);
             this.skipLine();
             return;
         }
         this.advance();
 
-        const operator = OPERATOR_TEXT.get(this.current().type);
+        const operator = operatorText(this.current().type);
         if (operator !== undefined) {
             this.advance();
             if (!this.check(TokenType.IDENTIFIER)) {
-                this.model.errors.push(
-                    `Line ${line}: Expected identifier after connection operator`,
-                );
+                this.error(line, `Expected identifier after connection operator`);
                 this.skipLine();
                 return;
             }
@@ -368,7 +514,7 @@ export class FpdParser {
         if (this.check(TokenType.RBRACE)) {
             this.advance();
         } else {
-            this.model.errors.push(`Line ${line}: Missing '}' for '${operatorId}' in layout`);
+            this.error(line, `Missing '}' for '${operatorId}' in layout`);
         }
         this.layoutLevel = outer;
     }
@@ -408,9 +554,7 @@ export class FpdParser {
         ): Bounds | undefined => {
             const n = entry.numbers;
             if (n.length !== 4 || n[2] <= 0 || n[3] <= 0) {
-                this.model.errors.push(
-                    `Line ${entry.line}: ${what} needs x,y and a positive width,height`,
-                );
+                this.error(entry.line, `${what} needs x,y and a positive width,height`);
                 return undefined;
             }
             return { x: n[0], y: n[1], width: n[2], height: n[3] };
@@ -439,16 +583,16 @@ export class FpdParser {
             else connectionIds.set(key, [id]);
         };
         for (const flow of this.model.flows) {
-            const op =
-                flow.flowType === 'alternativeFlow'
-                    ? '-.->'
-                    : flow.flowType === 'parallelFlow'
-                      ? '==>'
-                      : '-->';
-            register(`${flow.sourceRef} ${op} ${flow.targetRef}`, flow.id);
+            register(
+                `${flow.sourceRef} ${FLOW_OPERATORS[flow.flowType]} ${flow.targetRef}`,
+                flow.id,
+            );
         }
         for (const usage of this.model.usages) {
-            register(`${usage.processOperatorRef} <..> ${usage.technicalResourceRef}`, usage.id);
+            register(
+                `${usage.processOperatorRef} ${USAGE_OPERATOR} ${usage.technicalResourceRef}`,
+                usage.id,
+            );
         }
         const systemIds = new Map<string, string[]>();
         for (const sl of this.model.systemLimits) {
@@ -476,22 +620,18 @@ export class FpdParser {
         }
         const part = (level: string | undefined): ModelLayout => {
             if (level === undefined) return layout;
-            const levels = (layout.levels ??= {});
+            const levels = (layout.levels ??= dict());
             return (levels[level] ??= createModelLayout());
         };
 
         for (const entry of this.layoutEntries) {
             if (entry.kind === 'level') {
                 if (!subProcesses.has(entry.id)) {
-                    this.model.errors.push(
-                        `Line ${entry.line}: '${entry.id}' has no sub-process to lay out`,
-                    );
+                    this.error(entry.line, `'${entry.id}' has no sub-process to lay out`);
                 }
             } else if (entry.kind === 'element') {
                 if (!this.elementIds.has(entry.id)) {
-                    this.model.errors.push(
-                        `Line ${entry.line}: Element '${entry.id}' is not defined`,
-                    );
+                    this.error(entry.line, `Element '${entry.id}' is not defined`);
                     continue;
                 }
                 const level = entry.level;
@@ -513,11 +653,12 @@ export class FpdParser {
                 // sub-processes that use it from outside.
                 const fits = inner === level || (level !== undefined && stateIds.has(entry.id));
                 if (!fits) {
-                    this.model.errors.push(
+                    this.error(
+                        entry.line,
                         inner !== undefined
-                            ? `Line ${entry.line}: Element '${entry.id}' belongs to the sub-process ` +
+                            ? `Element '${entry.id}' belongs to the sub-process ` +
                                   `of '${inner}'; its entry goes into '${inner} { … }'`
-                            : `Line ${entry.line}: Element '${entry.id}' is not part of the ` +
+                            : `Element '${entry.id}' is not part of the ` +
                                   `sub-process of '${level}'`,
                     );
                     continue;
@@ -527,8 +668,9 @@ export class FpdParser {
             } else if (entry.kind === 'system') {
                 const id = claim(systemIds.get(entry.label), entry.ordinal);
                 if (id === undefined) {
-                    this.model.errors.push(
-                        `Line ${entry.line}: System "${entry.label}"${nth(entry.ordinal)} is not defined`,
+                    this.error(
+                        entry.line,
+                        `System "${entry.label}"${nth(entry.ordinal)} is not defined`,
                     );
                     continue;
                 }
@@ -537,15 +679,17 @@ export class FpdParser {
             } else {
                 const id = claim(connectionIds.get(entry.key), entry.ordinal);
                 if (id === undefined) {
-                    this.model.errors.push(
-                        `Line ${entry.line}: Connection '${entry.key}'${nth(entry.ordinal)} is not defined`,
+                    this.error(
+                        entry.line,
+                        `Connection '${entry.key}'${nth(entry.ordinal)} is not defined`,
                     );
                     continue;
                 }
                 const n = entry.numbers;
                 if (n.length < 4 || n.length % 2 !== 0) {
-                    this.model.errors.push(
-                        `Line ${entry.line}: Connection '${entry.key}' needs at least two x,y points`,
+                    this.error(
+                        entry.line,
+                        `Connection '${entry.key}' needs at least two x,y points`,
                     );
                     continue;
                 }
@@ -568,18 +712,29 @@ export class FpdParser {
         this.advance(); // consume keyword
 
         if (!this.check(TokenType.IDENTIFIER)) {
-            this.model.errors.push(
-                `Line ${keywordToken.line}: Expected identifier after '${keyword}'`,
-            );
+            this.error(keywordToken, `Expected identifier after '${keyword}'`);
             return;
         }
 
         const elemId = this.current().value;
         this.advance();
 
-        // Check for duplicate ID
-        if (this.elementIds.has(elemId)) {
-            this.model.errors.push(`Line ${keywordToken.line}: Duplicate element ID '${elemId}'`);
+        const duplicate = this.elementIds.has(elemId);
+        if (duplicate) {
+            this.error(keywordToken, `Duplicate element ID '${elemId}'`);
+        } else if (isGeneratedSystemId(elemId)) {
+            this.error(
+                keywordToken,
+                `'${elemId}' cannot be used as an element ID: the editor numbers the ` +
+                    `systems of a document this way`,
+            );
+        }
+        if (duplicate || isGeneratedSystemId(elemId)) {
+            // Read past the rest of the declaration, block included, so that
+            // what it holds is not taken for statements of the level around it.
+            if (this.check(TokenType.STRING)) this.advance();
+            if (this.check(TokenType.ANNOTATION)) this.advance();
+            if (this.check(TokenType.LBRACE)) this.skipBlock();
             return;
         }
 
@@ -590,16 +745,20 @@ export class FpdParser {
             this.advance();
         }
 
+        const stateType = stateTypeOf(keyword);
+
         // Optional placement annotation
         let placement: StatePlacement | undefined;
         if (this.check(TokenType.ANNOTATION)) {
             const annotationValue = this.current().value;
             this.advance();
-            if (keyword in STATE_KEYWORD_MAP) {
-                placement = ANNOTATION_MAP[annotationValue];
+            if (stateType !== undefined) {
+                // The annotation is the placement with an `@` in front.
+                placement = annotationValue.slice(1) as StatePlacement;
             } else {
-                this.model.warnings.push(
-                    `Line ${keywordToken.line}: Placement annotation ` +
+                this.warn(
+                    keywordToken,
+                    `Placement annotation ` +
                         `'${annotationValue}' ignored on '${keyword}' ` +
                         `(only valid on state elements)`,
                 );
@@ -609,17 +768,17 @@ export class FpdParser {
         const ident: Identification = { uniqueIdent: elemId, longName: label };
         this.elementIds.set(elemId, keyword);
 
-        if (keyword in STATE_KEYWORD_MAP) {
+        if (stateType !== undefined) {
             this.model.states.push({
                 id: elemId,
-                stateType: STATE_KEYWORD_MAP[keyword],
+                stateType,
                 identification: ident,
                 label,
                 placement,
                 lineNumber: keywordToken.line,
                 systemId: this.currentSystemId ?? undefined,
             } as State);
-        } else if (keyword === 'process_operator') {
+        } else if (keyword === PROCESS_OPERATOR_KEYWORD) {
             this.model.processOperators.push({
                 id: elemId,
                 identification: ident,
@@ -630,7 +789,7 @@ export class FpdParser {
             if (this.check(TokenType.LBRACE)) {
                 this.parseSubProcess(elemId, label, keywordToken.line);
             }
-        } else if (keyword === 'technical_resource') {
+        } else if (keyword === TECHNICAL_RESOURCE_KEYWORD) {
             this.model.technicalResources.push({
                 id: elemId,
                 identification: ident,
@@ -668,9 +827,9 @@ export class FpdParser {
         ) {
             const token = this.current();
             if (token.type === TokenType.KEYWORD && token.value === 'system') {
-                this.model.errors.push(
-                    `Line ${token.line}: A system cannot be declared inside process operator ` +
-                        `'${operatorId}'`,
+                this.error(
+                    token,
+                    `A system cannot be declared inside process operator ` + `'${operatorId}'`,
                 );
                 this.skipBlock();
             } else {
@@ -681,9 +840,7 @@ export class FpdParser {
         if (this.check(TokenType.RBRACE)) {
             this.advance();
         } else {
-            this.model.errors.push(
-                `Line ${line}: Missing '}' for process operator '${operatorId}' ("${label}")`,
-            );
+            this.error(line, `Missing '}' for process operator '${operatorId}' ("${label}")`);
         }
         this.currentSystemId = outerSystemId;
     }
@@ -721,24 +878,18 @@ export class FpdParser {
         if (token.type === TokenType.USAGE) {
             this.advance();
             if (!this.check(TokenType.IDENTIFIER)) {
-                this.model.errors.push(
-                    `Line ${sourceToken.line}: Expected identifier after connection operator`,
-                );
+                this.error(sourceToken, `Expected identifier after connection operator`);
                 return;
             }
-            const targetId = this.current().value;
-            this.advance();
+            const targetToken = this.advance();
+            const targetId = targetToken.value;
 
             if (!this.elementIds.has(sourceId)) {
-                this.model.errors.push(
-                    `Line ${sourceToken.line}: Element '${sourceId}' is not defined`,
-                );
+                this.error(sourceToken, `Element '${sourceId}' is not defined`);
                 return;
             }
             if (!this.elementIds.has(targetId)) {
-                this.model.errors.push(
-                    `Line ${sourceToken.line}: Element '${targetId}' is not defined`,
-                );
+                this.error(targetToken, `Element '${targetId}' is not defined`);
                 return;
             }
 
@@ -750,29 +901,23 @@ export class FpdParser {
                 lineNumber: sourceToken.line,
                 systemId: this.currentSystemId ?? undefined,
             } as Usage);
-        } else if (FLOW_TOKEN_MAP.has(token.type)) {
-            const flowType = FLOW_TOKEN_MAP.get(token.type)!;
+        } else if (FLOW_TOKEN_TYPES.has(token.type)) {
+            const flowType = FLOW_TOKEN_TYPES.get(token.type)!;
             this.advance();
 
             if (!this.check(TokenType.IDENTIFIER)) {
-                this.model.errors.push(
-                    `Line ${sourceToken.line}: Expected identifier after connection operator`,
-                );
+                this.error(sourceToken, `Expected identifier after connection operator`);
                 return;
             }
-            const targetId = this.current().value;
-            this.advance();
+            const targetToken = this.advance();
+            const targetId = targetToken.value;
 
             if (!this.elementIds.has(sourceId)) {
-                this.model.errors.push(
-                    `Line ${sourceToken.line}: Element '${sourceId}' is not defined`,
-                );
+                this.error(sourceToken, `Element '${sourceId}' is not defined`);
                 return;
             }
             if (!this.elementIds.has(targetId)) {
-                this.model.errors.push(
-                    `Line ${sourceToken.line}: Element '${targetId}' is not defined`,
-                );
+                this.error(targetToken, `Element '${targetId}' is not defined`);
                 return;
             }
 
@@ -786,10 +931,27 @@ export class FpdParser {
                 systemId: this.currentSystemId ?? undefined,
             } as Flow);
         } else {
-            this.model.errors.push(
-                `Line ${sourceToken.line}: Expected connection operator after '${sourceId}'`,
-            );
+            this.error(sourceToken, `Expected connection operator after '${sourceId}'`);
         }
+    }
+
+    // -- Diagnostics --
+
+    /** `at` is the token the finding is about, or just its line. */
+    private report(severity: DiagnosticSeverity, at: Token | number, message: string): void {
+        this.model.diagnostics.push(
+            typeof at === 'number'
+                ? { severity, message, line: at }
+                : { severity, message, line: at.line, column: at.column },
+        );
+    }
+
+    private error(at: Token | number, message: string): void {
+        this.report('error', at, message);
+    }
+
+    private warn(at: Token | number, message: string): void {
+        this.report('warning', at, message);
     }
 
     // -- Token helpers --
@@ -818,7 +980,7 @@ export class FpdParser {
             return this.advance();
         }
         const token = this.current();
-        this.model.errors.push(`Line ${token.line}: Expected ${tokenType}, got ${token.type}`);
+        this.error(token, `Expected ${tokenType}, got ${token.type}`);
         return token;
     }
 

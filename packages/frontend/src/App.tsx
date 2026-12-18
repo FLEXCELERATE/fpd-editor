@@ -9,12 +9,12 @@ import { ToastContainer } from './components/Toast/Toast';
 import { EditorProvider } from './context/EditorContext';
 import { useFpdParser } from './hooks/useFpdParser';
 import { useDiagramSync } from './hooks/useDiagramSync';
-import { useHistoryManager } from './hooks/useHistoryManager';
 import { useViewport } from './hooks/useViewport';
 import { useSplitPane } from './hooks/useSplitPane';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { loadInitialSource, saveSource } from './services/documentStorage';
-import type { ProcessModel } from './types/fpd';
+import { formatDiagnostic } from '@fpd-editor/core';
+import type { Diagnostic } from '@fpd-editor/core';
 import type { DiagramBounds } from './types/diagram';
 
 const DEFAULT_SOURCE = `@startfpd
@@ -109,6 +109,32 @@ system "DosingModule_v01" {
 @endfpd
 `;
 
+/** The findings of one severity, one per line; nothing when there are none. */
+function DiagnosticsPanel({
+    title,
+    diagnostics,
+    warning,
+}: {
+    title: string;
+    diagnostics: Diagnostic[];
+    warning?: boolean;
+}) {
+    if (diagnostics.length === 0) return null;
+    return (
+        <div className={warning ? 'error-panel error-panel--warning' : 'error-panel'}>
+            <div className="error-panel__header">
+                <span className="error-panel__icon">⚠</span>
+                {title}
+            </div>
+            <ul className="error-panel__body">
+                {diagnostics.map((diagnostic, index) => (
+                    <li key={index}>{formatDiagnostic(diagnostic)}</li>
+                ))}
+            </ul>
+        </div>
+    );
+}
+
 export default function App() {
     const splitPaneRef = useRef<HTMLElement>(null);
     const editorRef = useRef<FpdEditorRef>(null);
@@ -116,14 +142,10 @@ export default function App() {
     const diagramContainerRef = useRef<HTMLDivElement>(null);
     const contentBoundsRef = useRef<DiagramBounds | null>(null);
 
-    // Restore a shared (#fpd=) or locally saved document; fall back to the example.
-    const initialSource = useMemo(() => loadInitialSource(DEFAULT_SOURCE), []);
+    // The document saved in this browser, or the example.
+    const [source, setSource] = useState(() => loadInitialSource(DEFAULT_SOURCE));
 
-    // Use history manager for application-level undo/redo
-    const historyManager = useHistoryManager(initialSource);
-    const source = historyManager.currentState;
-
-    // Autosave the document so a reload never loses work.
+    // Save a moment after the last change, so a reload does not lose work.
     useEffect(() => {
         const timer = setTimeout(() => saveSource(source), 500);
         return () => clearTimeout(timer);
@@ -132,7 +154,7 @@ export default function App() {
     // The process operator whose sub-process the diagram shows; null on the top
     // level. The text is one document for all levels, only the drawing changes.
     const [levelId, setLevelId] = useState<string | null>(null);
-    const { model, svgContent, levelPath, error, warnings, loading } = useFpdParser(source, {
+    const { model, svgContent, levelPath, diagnostics, loading } = useFpdParser(source, {
         levelId,
     });
     const { lineToElement, selectedElementId, setSelectedElementId } = useDiagramSync(model);
@@ -192,13 +214,11 @@ export default function App() {
         return diagramRef.current?.getSvgElement() ?? null;
     }, []);
 
-    const handleUndo = useCallback(() => {
-        historyManager.undo();
-    }, [historyManager]);
-
-    const handleRedo = useCallback(() => {
-        historyManager.redo();
-    }, [historyManager]);
+    // The text editor keeps the undo history: typing, imports and everything
+    // else that changes the text goes through it.
+    const [undoState, setUndoState] = useState({ canUndo: false, canRedo: false });
+    const handleUndo = useCallback(() => editorRef.current?.undo(), []);
+    const handleRedo = useCallback(() => editorRef.current?.redo(), []);
 
     useKeyboardShortcuts({
         onUndo: handleUndo,
@@ -211,31 +231,39 @@ export default function App() {
     // What the last imported file held that the text could not take. Parsing the
     // text cannot find these again, so they are kept beside it and shown for as
     // long as the editor holds the text as it was imported.
-    const [importNotes, setImportNotes] = useState<{ source: string; warnings: string[] } | null>(
-        null,
-    );
+    const [importNotes, setImportNotes] = useState<{
+        source: string;
+        warnings: Diagnostic[];
+    } | null>(null);
 
-    const handleImport = useCallback(
-        (_source: string, _model: ProcessModel, importWarnings: string[]) => {
-            setImportNotes(
-                importWarnings.length > 0 ? { source: _source, warnings: importWarnings } : null,
-            );
-            setLevelId(null);
-            historyManager.pushState(_source);
-        },
-        [historyManager],
-    );
+    const handleImport = useCallback((imported: string, importWarnings: string[]) => {
+        setImportNotes(
+            importWarnings.length > 0
+                ? {
+                      source: imported,
+                      warnings: importWarnings.map((message) => ({
+                          severity: 'warning',
+                          message,
+                          fromImport: true,
+                      })),
+                  }
+                : null,
+        );
+        setLevelId(null);
+        // The import is one undo step of its own.
+        editorRef.current?.pushUndoStop();
+        setSource(imported);
+    }, []);
 
-    const shownWarnings = useMemo(() => {
+    const errors = useMemo(() => diagnostics.filter((d) => d.severity === 'error'), [diagnostics]);
+    const warnings = useMemo(() => {
         const fromImport = importNotes && importNotes.source === source ? importNotes.warnings : [];
-        const all = warnings ? [...fromImport, warnings] : fromImport;
-        return all.length > 0 ? all.join('\n') : null;
-    }, [importNotes, source, warnings]);
+        return [...fromImport, ...diagnostics.filter((d) => d.severity === 'warning')];
+    }, [importNotes, source, diagnostics]);
 
     const handleCursorPositionChange = useCallback(
         (lineNumber: number) => {
-            const elementMapping = lineToElement.get(lineNumber);
-            setSelectedElementId(elementMapping?.elementId ?? null);
+            setSelectedElementId(lineToElement.get(lineNumber) ?? null);
         },
         [lineToElement, setSelectedElementId],
     );
@@ -247,8 +275,8 @@ export default function App() {
     } = useSplitPane(splitPaneRef);
 
     const editorContextValue = useMemo(
-        () => ({ source, model, loading, error }),
-        [source, model, loading, error],
+        () => ({ source, loading, hasErrors: errors.length > 0 }),
+        [source, loading, errors],
     );
 
     return (
@@ -260,11 +288,11 @@ export default function App() {
                             onImport={handleImport}
                             onUndo={handleUndo}
                             onRedo={handleRedo}
-                            canUndo={historyManager.canUndo}
-                            canRedo={historyManager.canRedo}
+                            canUndo={undoState.canUndo}
+                            canRedo={undoState.canRedo}
                             getSvgElement={getSvgElement}
                             processTitle={model?.title}
-                            levelName={shownLevelId ?? undefined}
+                            levelId={shownLevelId ?? undefined}
                         />
                     </ErrorBoundary>
                 </header>
@@ -274,11 +302,10 @@ export default function App() {
                             <FpdEditor
                                 ref={editorRef}
                                 value={source}
-                                onChange={historyManager.pushState}
-                                parseError={error}
+                                onChange={setSource}
+                                diagnostics={diagnostics}
                                 onCursorPositionChange={handleCursorPositionChange}
-                                onUndo={handleUndo}
-                                onRedo={handleRedo}
+                                onUndoStateChange={setUndoState}
                             />
                         </ErrorBoundary>
                     </div>
@@ -363,23 +390,9 @@ export default function App() {
                                 onZoomToFit={handleZoomToFit}
                             />
                         </div>
-                        {error && !loading && (
-                            <div className="error-panel">
-                                <div className="error-panel__header">
-                                    <span className="error-panel__icon">⚠</span>
-                                    Errors
-                                </div>
-                                <pre className="error-panel__body">{error}</pre>
-                            </div>
-                        )}
-                        {shownWarnings && !loading && (
-                            <div className="error-panel error-panel--warning">
-                                <div className="error-panel__header">
-                                    <span className="error-panel__icon">⚠</span>
-                                    Warnings
-                                </div>
-                                <pre className="error-panel__body">{shownWarnings}</pre>
-                            </div>
+                        {!loading && <DiagnosticsPanel title="Errors" diagnostics={errors} />}
+                        {!loading && (
+                            <DiagnosticsPanel title="Warnings" diagnostics={warnings} warning />
                         )}
                     </div>
                 </main>

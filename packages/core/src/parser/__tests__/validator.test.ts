@@ -1,3 +1,4 @@
+import { formatDiagnostic } from '../../models/diagnostic';
 import { describe, it, expect } from 'vitest';
 import { validateConnections, validateConnectivity } from '../validator';
 import { FpdParser } from '../parser';
@@ -54,7 +55,7 @@ function makeSystem(id: string, label: string): SystemLimit {
 describe('validateConnections', () => {
     it('returns no errors for an empty model', () => {
         const model = createProcessModel();
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors).toHaveLength(0);
     });
 
@@ -63,7 +64,7 @@ describe('validateConnections', () => {
         model.states.push(makeState('s1'));
         model.processOperators.push(makePO('po1'));
         model.flows.push(makeFlow('f1', 's1', 'po1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors).toHaveLength(0);
     });
 
@@ -72,7 +73,7 @@ describe('validateConnections', () => {
         model.processOperators.push(makePO('po1'));
         model.states.push(makeState('s1'));
         model.flows.push(makeFlow('f1', 'po1', 's1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors).toHaveLength(0);
     });
 
@@ -82,7 +83,7 @@ describe('validateConnections', () => {
         model.states.push(makeState('s1', 'sys1'));
         model.states.push(makeState('s2', 'sys1'));
         model.flows.push(makeFlow('f1', 's1', 's2', 'sys1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('State -> State'))).toBe(true);
     });
@@ -95,7 +96,7 @@ describe('validateConnections', () => {
         model.states.push(makeState('s2', 'sys2'));
         // systemId undefined means the flow is declared outside a system block
         model.flows.push(makeFlow('f1', 's1', 's2', undefined));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors).toHaveLength(0);
     });
 
@@ -104,7 +105,7 @@ describe('validateConnections', () => {
         model.processOperators.push(makePO('po1'));
         model.technicalResources.push(makeTR('tr1'));
         model.flows.push(makeFlow('f1', 'po1', 'tr1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('invalid connection'))).toBe(true);
     });
@@ -115,7 +116,7 @@ describe('validateConnections', () => {
         model.processOperators.push(makePO('po1'));
         model.flows.push(makeFlow('f1', 's1', 'po1'));
         model.flows.push(makeFlow('f2', 's1', 'po1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.some((e) => e.includes('duplicate connection'))).toBe(true);
     });
 
@@ -124,7 +125,7 @@ describe('validateConnections', () => {
         model.processOperators.push(makePO('po1'));
         model.technicalResources.push(makeTR('tr1'));
         model.usages.push(makeUsage('u1', 'po1', 'tr1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors).toHaveLength(0);
     });
 
@@ -133,7 +134,7 @@ describe('validateConnections', () => {
         model.states.push(makeState('s1'));
         model.technicalResources.push(makeTR('tr1'));
         model.usages.push(makeUsage('u1', 's1', 'tr1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('is not a ProcessOperator'))).toBe(true);
     });
@@ -145,7 +146,7 @@ describe('validateConnections', () => {
         model.processOperators.push(makePO('po1', 'sys1'));
         model.technicalResources.push(makeTR('tr1', 'sys2'));
         model.usages.push(makeUsage('u1', 'po1', 'tr1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.some((e) => e.includes('cross-system reference'))).toBe(true);
     });
 
@@ -155,7 +156,7 @@ describe('validateConnections', () => {
         model.technicalResources.push(makeTR('tr1'));
         model.usages.push(makeUsage('u1', 'po1', 'tr1'));
         model.usages.push(makeUsage('u2', 'po1', 'tr1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.some((e) => e.includes('duplicate usage'))).toBe(true);
     });
 
@@ -165,7 +166,7 @@ describe('validateConnections', () => {
         model.technicalResources.push(makeTR('tr1'));
         // s1 is a State, not a ProcessOperator
         model.usages.push(makeUsage('u1', 's1', 'tr1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('is not a ProcessOperator'))).toBe(true);
     });
@@ -176,7 +177,7 @@ describe('validateConnections', () => {
         model.processOperators.push(makePO('po2'));
         // po2 is a PO, not a TechnicalResource
         model.usages.push(makeUsage('u1', 'po1', 'po2'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('is not a TechnicalResource'))).toBe(true);
     });
@@ -185,7 +186,7 @@ describe('validateConnections', () => {
         const model = createProcessModel();
         model.processOperators.push(makePO('po1'));
         model.flows.push(makeFlow('f1', 'ghost', 'po1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('ghost'))).toBe(true);
     });
@@ -194,7 +195,7 @@ describe('validateConnections', () => {
         const model = createProcessModel();
         model.states.push(makeState('s1'));
         model.flows.push(makeFlow('f1', 's1', 'ghost'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('ghost'))).toBe(true);
     });
@@ -203,7 +204,7 @@ describe('validateConnections', () => {
         const model = createProcessModel();
         model.technicalResources.push(makeTR('tr1'));
         model.usages.push(makeUsage('u1', 'ghost_po', 'tr1'));
-        const errors = validateConnections(model);
+        const errors = validateConnections(model).map(formatDiagnostic);
         expect(errors.length).toBeGreaterThan(0);
         expect(errors.some((e) => e.includes('ghost_po'))).toBe(true);
     });
@@ -211,7 +212,9 @@ describe('validateConnections', () => {
 
 describe('validateConnectivity', () => {
     const check = (lines: string[]): string[] =>
-        validateConnectivity(new FpdParser(['@startfpd', ...lines, '@endfpd'].join('\n')).parse());
+        validateConnectivity(
+            new FpdParser(['@startfpd', ...lines, '@endfpd'].join('\n')).parse(),
+        ).map(formatDiagnostic);
 
     it('accepts a model in which every element is connected', () => {
         expect(

@@ -1,23 +1,31 @@
 /**
- * XML importer for VDI 3682 Formalized Process Description files.
- *
- * Faithfully ported from the Python backend (import_file.py).
+ * XML importer for VDI 3682 Formalized Process Description files, in the two
+ * shapes that are around: the HSU schema (which the exporter writes) and an
+ * older one that names source and target on the flow itself.
  */
 
+import { dict } from '../utils';
+import { FLOW_TYPES, STATE_TYPES } from '../models/fpdModel';
 import type { FlowType, StateType } from '../models/fpdModel';
-import { STATE_TYPE_MAP, FLOW_TYPE_MAP } from '../models/constants';
 import { ProcessModel, createProcessModel } from '../models/processModel';
 import { exportText } from '../export/textExporter';
+import { isElementId } from '../parser/syntax';
 import { isAmlContent } from '../aml/amlImporter';
 import { XmlElement, parseXml, findChild, findChildren, findAll, findFirst } from '../xml/miniXml';
 
 // ---------------------------------------------------------------------------
-// Type maps (imported from shared constants)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Parsing helpers
 // ---------------------------------------------------------------------------
+
+/** The state type an attribute names; a product when it names none. */
+function stateTypeOf(value: string): StateType {
+    return STATE_TYPES.find((t) => t === value) ?? 'product';
+}
+
+/** The flow type an attribute names; a plain flow when it names none. */
+function flowTypeOf(value: string): FlowType {
+    return FLOW_TYPES.find((t) => t === value) ?? 'flow';
+}
 
 function parseIdentification(elem: XmlElement): {
     uniqueId: string;
@@ -55,7 +63,7 @@ function parseXmlLegacy(root: XmlElement): ProcessModel {
     for (const container of statesContainers) {
         for (const stateElem of findChildren(container, 'state')) {
             const stateTypeStr = stateElem.attrs['stateType'] ?? 'product';
-            const stateType: StateType = STATE_TYPE_MAP[stateTypeStr] ?? 'product';
+            const stateType = stateTypeOf(stateTypeStr);
             const { uniqueId, longName, shortName } = parseIdentification(stateElem);
             if (!uniqueId) continue;
             model.states.push({
@@ -101,7 +109,7 @@ function parseXmlLegacy(root: XmlElement): ProcessModel {
         for (const flowElem of findChildren(container, 'flow')) {
             const flowId = flowElem.attrs['id'] ?? '';
             const flowTypeStr = flowElem.attrs['flowType'] ?? 'flow';
-            const flowType: FlowType = FLOW_TYPE_MAP[flowTypeStr] ?? 'flow';
+            const flowType = flowTypeOf(flowTypeStr);
             const sourceRefElem = findChild(flowElem, 'sourceRef');
             const targetRefElem = findChild(flowElem, 'targetRef');
             if (!sourceRefElem || !targetRefElem) continue;
@@ -160,7 +168,7 @@ function parseXmlHsu(root: XmlElement): ProcessModel {
     for (const container of statesContainers) {
         for (const stateElem of findChildren(container, 'state')) {
             const stateTypeStr = stateElem.attrs['stateType'] ?? 'product';
-            const stateType: StateType = STATE_TYPE_MAP[stateTypeStr] ?? 'product';
+            const stateType = stateTypeOf(stateTypeStr);
             const { uniqueId, longName, shortName } = parseIdentification(stateElem);
             if (!uniqueId) continue;
             model.states.push({
@@ -173,8 +181,8 @@ function parseXmlHsu(root: XmlElement): ProcessModel {
     }
 
     // The exporter binds usages through per-element <usages>/<usage id> refs, not <flows>.
-    const usageOperators: Record<string, string> = {}; // usage_id -> process operator id
-    const usageResources: Record<string, string> = {}; // usage_id -> technical resource id
+    const usageOperators: Record<string, string> = dict(); // usage_id -> process operator id
+    const usageResources: Record<string, string> = dict(); // usage_id -> technical resource id
     const collectUsageRefs = (
         elem: XmlElement,
         elemId: string,
@@ -219,7 +227,7 @@ function parseXmlHsu(root: XmlElement): ProcessModel {
     }
 
     // Build flow registry from flowContainer
-    const flowRegistry: Record<string, string> = {}; // flow_id -> flowType string
+    const flowRegistry: Record<string, string> = dict(); // flow_id -> flowType string
     const flowContainers = findAll(root, 'flowContainer');
     for (const container of flowContainers) {
         for (const fcFlow of findChildren(container, 'flow')) {
@@ -233,8 +241,8 @@ function parseXmlHsu(root: XmlElement): ProcessModel {
 
     // Reconstruct source/target from entry/exit bindings on elements.
     // Scan all per-element <flows>/<flow> children across the entire document.
-    const flowSources: Record<string, string> = {}; // flow_id -> element_id (exit = source)
-    const flowTargets: Record<string, string> = {}; // flow_id -> element_id (entry = target)
+    const flowSources: Record<string, string> = dict(); // flow_id -> element_id (exit = source)
+    const flowTargets: Record<string, string> = dict(); // flow_id -> element_id (entry = target)
 
     const flowsContainers = findAll(root, 'flows');
     for (const container of flowsContainers) {
@@ -292,7 +300,7 @@ function parseXmlHsu(root: XmlElement): ProcessModel {
                 });
             }
         } else {
-            const flowType: FlowType = FLOW_TYPE_MAP[ftypeStr] ?? 'flow';
+            const flowType = flowTypeOf(ftypeStr);
             if (src && tgt) {
                 model.flows.push({
                     id: fid,
@@ -356,14 +364,68 @@ export function detectFormat(filename: string, content: string): 'text' | 'xml' 
 }
 
 /**
+ * Gives every element an id that can be written in FPD text. XML ids are
+ * free text (`a-1`, `4711`, a keyword); such an id is rewritten, and so are
+ * the connections that use it.
+ *
+ * @returns The ids that were changed, old to new.
+ */
+function makeIdsWritable(model: ProcessModel): Map<string, string> {
+    const elements = [...model.states, ...model.processOperators, ...model.technicalResources];
+    const taken = new Set<string>();
+    for (const el of elements) {
+        if (isElementId(el.id)) taken.add(el.id);
+    }
+    const renamed = new Map<string, string>();
+    const kept = new Set<string>();
+    for (const el of elements) {
+        if (isElementId(el.id) && !kept.has(el.id)) {
+            kept.add(el.id);
+            continue;
+        }
+        if (renamed.has(el.id)) {
+            continue; // a second element of the same unwritable id: it stays a duplicate
+        }
+        const stem = el.id.replace(/[^\p{L}0-9_]/gu, '_');
+        const base = /^[\p{L}_]/u.test(stem) ? stem : `_${stem}`;
+        let id = base;
+        for (let n = 2; taken.has(id) || !isElementId(id); n++) id = `${base}_${n}`;
+        taken.add(id);
+        renamed.set(el.id, id);
+    }
+    if (renamed.size === 0) {
+        return renamed;
+    }
+    const seen = new Set<string>();
+    for (const el of elements) {
+        // Of two elements with one id, the first keeps it when it is writable.
+        const first = !seen.has(el.id);
+        seen.add(el.id);
+        const id = renamed.get(el.id);
+        if (id !== undefined && (first || !kept.has(el.id))) el.id = id;
+    }
+    const to = (id: string): string => (kept.has(id) ? id : (renamed.get(id) ?? id));
+    for (const flow of model.flows) {
+        flow.sourceRef = to(flow.sourceRef);
+        flow.targetRef = to(flow.targetRef);
+    }
+    for (const usage of model.usages) {
+        usage.processOperatorRef = to(usage.processOperatorRef);
+        usage.technicalResourceRef = to(usage.technicalResourceRef);
+    }
+    return renamed;
+}
+
+/**
  * Import VDI 3682 XML content, auto-detecting HSU or legacy format.
  *
- * @returns Object containing the parsed model, generated FPD source text, and XSD warnings.
+ * @returns The model as read from the file, the FPD source text generated from
+ *   it, and warnings about what had to be changed on the way.
  */
 export function importXml(content: string): {
     model: ProcessModel;
     source: string;
-    xsdWarnings: string[];
+    warnings: string[];
 } {
     let root: XmlElement;
     try {
@@ -372,9 +434,6 @@ export function importXml(content: string): {
         const msg = e instanceof Error ? e.message : String(e);
         throw new Error(`Invalid XML: ${msg}`);
     }
-
-    // XSD validation is not performed in the VS Code extension (no lxml).
-    const xsdWarnings: string[] = [];
 
     // Detect format: legacy has sourceRef children in flowContainer flows
     const flowContainers = findAll(root, 'flowContainer');
@@ -391,8 +450,15 @@ export function importXml(content: string): {
 
     const model = isLegacy ? parseXmlLegacy(root) : parseXmlHsu(root);
 
-    // Generate FPD text from the imported model
-    const source = exportText(model);
+    const warnings: string[] = [];
+    const renamed = makeIdsWritable(model);
+    if (renamed.size > 0) {
+        const [[from, to]] = renamed;
+        warnings.push(
+            `${renamed.size} element ID(s) cannot be written in FPD text and were changed, ` +
+                `for example '${from}' to '${to}'`,
+        );
+    }
 
-    return { model, source, xsdWarnings };
+    return { model, source: exportText(model), warnings };
 }

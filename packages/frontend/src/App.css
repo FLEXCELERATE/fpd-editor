@@ -279,7 +279,6 @@ body,
     }
 }
 
-/* Error panel */
 /* Error boundary fallback UI */
 .error-boundary {
     padding: 20px;
@@ -308,7 +307,7 @@ body,
     font-size: 14px;
 }
 
-/* Error panel */
+/* Errors and warnings of the document, below the diagram */
 .error-panel {
     flex-shrink: 0;
     max-height: 150px;
@@ -345,9 +344,10 @@ body,
     white-space: pre-wrap;
     word-break: break-word;
     margin: 0;
+    list-style: none;
 }
 
-/* Warning variant of the panel (semantic validation issues) */
+/* Warnings in the same panel */
 .error-panel--warning .error-panel__header,
 .error-panel--warning .error-panel__body {
     color: #dcb67a;

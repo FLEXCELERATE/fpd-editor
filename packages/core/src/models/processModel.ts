@@ -1,6 +1,8 @@
 /** Container model for a complete VDI 3682 process description. */
 
+import type { Diagnostic } from './diagnostic';
 import {
+    Characteristic,
     Flow,
     ModelLayout,
     ProcessOperator,
@@ -21,10 +23,12 @@ export interface ProcessModel {
     usages: Usage[];
     /** Operators detailed by a sub-process; absent when nothing is decomposed (see models/levels). */
     subProcesses?: SubProcess[];
+    /** Characteristics of elements (`characteristic` statements); absent when there are none. */
+    characteristics?: Characteristic[];
     /** Geometry pinned by the document (the `layout` block); absent when everything is automatic. */
     layout?: ModelLayout;
-    errors: string[];
-    warnings: string[];
+    /** Errors and warnings; see `errorsOf`, `warningsOf` and `hasErrors`. */
+    diagnostics: Diagnostic[];
 }
 
 export function createProcessModel(): ProcessModel {
@@ -36,7 +40,6 @@ export function createProcessModel(): ProcessModel {
         technicalResources: [],
         flows: [],
         usages: [],
-        errors: [],
-        warnings: [],
+        diagnostics: [],
     };
 }

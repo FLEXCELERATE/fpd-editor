@@ -3,7 +3,7 @@
 
 # Package-specific ownership
 packages/core/                @FLEXCELERATE/maintainers
-packages/backend/             @FLEXCELERATE/maintainers
+packages/cli/                 @FLEXCELERATE/maintainers
 packages/frontend/            @FLEXCELERATE/maintainers
 packages/vscode-extension/    @FLEXCELERATE/maintainers
 

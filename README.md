@@ -35,7 +35,6 @@ Until now, there has been no dedicated, freely available tool for creating VDI 3
 fpd-editor/
 ├── packages/
 │   ├── core/               @fpd-editor/core — shared parser, layout, renderer, exporters
-│   ├── backend/            @fpd-editor/backend — Fastify REST API
 │   ├── frontend/           React + Vite web UI (Monaco editor, SVG diagram)
 │   ├── vscode-extension/   VS Code extension with language support + preview
 │   └── cli/                @fpd-editor/cli — `fpd` command line, bundled into the VS Code extension's AI skill
@@ -43,7 +42,6 @@ fpd-editor/
 │   ├── tsconfig/           Shared TypeScript configs
 │   ├── eslint-config/      Shared ESLint config
 │   └── prettier-config/    Shared Prettier config
-├── schemas/                VDI 3682 XSD schema (git submodule)
 ├── docs/
 │   ├── architecture/       Architecture Decision Records (ADRs)
 │   └── examples/           Example .fpd files
@@ -54,7 +52,7 @@ fpd-editor/
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22.12+
 - [pnpm](https://pnpm.io/) 10+
 
 ### Install & Build
@@ -67,16 +65,12 @@ pnpm turbo build
 ### Development
 
 ```bash
-# Web UI (parsing/rendering runs fully in the browser via @fpd-editor/core)
 cd packages/frontend && pnpm dev    # Vite dev server on http://localhost:5173
-
-# Optional: standalone REST API (not required by the web UI)
-cd packages/backend && pnpm dev     # Fastify API on http://localhost:8741
 ```
 
-The web app uses `@fpd-editor/core` directly in the browser — no backend
-round-trips, and documents never leave your machine. The Fastify backend
-remains available as a standalone REST API for programmatic use.
+The web app runs `@fpd-editor/core` in the browser: there is no server behind
+it, and documents never leave your machine. For scripted use there is the
+[`fpd` command line](#ai-skill-cli).
 
 ### Testing & Linting
 
@@ -97,7 +91,7 @@ pnpm test:e2e --headed
 
 ## VS Code Extension
 
-The FPD VS Code extension provides syntax highlighting, IntelliSense, diagnostics, and a live diagram preview — all without requiring the backend server.
+The FPD VS Code extension provides syntax highlighting, IntelliSense, diagnostics, and a live diagram preview. It runs on its own; there is no server to start.
 
 **Install from Marketplace:**
 Search for "FPD" in the VS Code Extensions panel, or visit the [Visual Studio Marketplace](https://marketplace.visualstudio.com/publishers/FLEXCELERATE).
@@ -107,23 +101,20 @@ See [packages/vscode-extension/README.md](packages/vscode-extension/README.md) f
 ### Building & Publishing the Extension
 
 ```bash
-# 1. Build core and the CLI (dependencies of the extension)
+# Build core and the CLI (the extension bundles both), then package a .vsix
 pnpm turbo build --filter=fpd-vscode-extension
-
-# 2. Package as .vsix
 cd packages/vscode-extension
-npx vsce package --no-dependencies
-
-# 3. Publish to Marketplace (requires PAT with Marketplace Manage scope)
-npx vsce login FLEXCELERATE
-npx vsce publish --no-dependencies
+pnpm run package
+pnpm exec vsce package --no-dependencies
 ```
 
 > `--no-dependencies` is required because `vsce` uses `npm` internally, which doesn't resolve pnpm workspace dependencies.
 
+Publishing is done by the release workflow, not by hand: a change that should be released carries a changeset (`pnpm changeset`); on `main` the workflow opens a "version packages" pull request, and merging that one builds the extension, creates the GitHub release and publishes to the Marketplace. See [packages/vscode-extension/PACKAGING.md](packages/vscode-extension/PACKAGING.md).
+
 ## AI Skill (CLI)
 
-The `fpd` CLI lets AI agents such as Claude Code or GitHub Copilot write, edit, validate and export FPDs in any project — no editor or backend needed. The agent writes the `.fpd` text; the CLI checks it and renders SVG, PDF, VDI 3682 XML or AutomationML. A skill file (`SKILL.md`) teaches the agent the syntax and the VDI 3682 rules.
+The `fpd` CLI lets AI agents such as Claude Code or GitHub Copilot write, edit, validate and export FPDs in any project — no editor needed. The agent writes the `.fpd` text; the CLI checks it and renders SVG, PDF, VDI 3682 XML or AutomationML. A skill file (`SKILL.md`) teaches the agent the syntax and the VDI 3682 rules.
 
 The skill and the bundled CLI ship with the VS Code extension, which copies them into your project (see [VS Code Extension](#vs-code-extension) → AI Skill). Requires Node.js 20+. Then just ask, e.g. _"Create an FPD for the dosing module in spec.md"_ or _"Export anlage.fpd as PDF and XML"_.
 
@@ -176,6 +167,10 @@ Syntax: `keyword <id> "optional label"`
 | `information`        | State    | Data or control signal      |
 | `process_operator`   | Process  | Operation or transformation |
 | `technical_resource` | Resource | Machine or equipment        |
+
+An id starts with a letter or `_` and continues with letters, digits and `_`. Keywords cannot be ids, and neither can `system_1`, `system_2`, …: the editor numbers the systems of a document this way.
+
+A label is everything between the quotes on one line. Inside it, `\"` stands for a quote and `\\` for a backslash; any other backslash is just that, so `"C:\temp"` reads as written.
 
 ### Placement Annotations
 
@@ -235,6 +230,37 @@ system "Module" {
 
 Each level is a diagram of its own. An operator with a sub-process carries a small `+` mark; a double-click opens its level, the path above the diagram (or `Esc`) leads back. This works the same in the VS Code preview.
 
+### Characteristics
+
+A characteristic describes an element: a state, a process operator or a technical resource (VDI 3682 Part 2). It is a statement of its own that names the element, so it can stand anywhere after or before the declaration. The short form gives the name, the setpoint value and its unit:
+
+```fpd
+product P2 "Hot water"
+process_operator O1 "Heating"
+
+characteristic P2 "Temperature" = 80 "°C"
+characteristic O1 "Mode" = "automatic"
+```
+
+A value is a number or a quoted text. Everything else the standard knows goes into a block after the statement; every line of it is optional:
+
+```fpd
+characteristic O1 "Heating rate" = 5 "K/min" {
+  short "HeatRate"                        // short name
+  version "2.1"                           // default 1.0
+  revision "3"                            // default 0
+  determination "Specification"           // how the value is determined
+  representivity "Setpoint"
+  limit "operating range" from 0 to 10    // validity limit; type, from and to are optional
+  actual 4.8 "K/min"                      // an actual value; may be repeated
+  view "Process"                          // relational element
+  model "Linear"
+  regulation "DIN 1234"
+}
+```
+
+Characteristics are not drawn in the diagram. AutomationML export and import carry them.
+
 ### Layout Block
 
 The diagram is laid out automatically. A `layout` block pins positions where the drawing has to stay as it is, for example after importing an AutomationML file that was drawn in another tool. Everything the block does not mention is still placed and routed automatically.
@@ -293,7 +319,7 @@ PO1 <..> TR1
 
 ### Industry Example: FLEXCELERATE DosingModule_v01
 
-The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd); [docs/examples/dosing-module-decomposed.fpd](docs/examples/dosing-module-decomposed.fpd) is the same module with the operator "Storing" detailed by a sub-process. [docs/examples/dosing-module-three-levels.fpd](docs/examples/dosing-module-three-levels.fpd) shows it on three levels: two coarse steps "Storage" and "Dosing", the operators of the module below them, and "Storing" detailed once more.
+The following excerpt is based on FLEXCELERATE's DosingModule_v01 — an example dosing module FPD. The full example is available in [docs/examples/dosing-module.fpd](docs/examples/dosing-module.fpd); [docs/examples/dosing-module-decomposed.fpd](docs/examples/dosing-module-decomposed.fpd) is the same module with the operator "Storing" detailed by a sub-process. [docs/examples/dosing-module-three-levels.fpd](docs/examples/dosing-module-three-levels.fpd) shows it on three levels: two coarse steps "Storage" and "Dosing", the operators of the module below them, and "Storing" detailed once more. [docs/examples/heating-characteristics.fpd](docs/examples/heating-characteristics.fpd) is a small example with characteristics.
 
 ```fpd
 @startfpd
@@ -348,8 +374,8 @@ This example demonstrates a typical modular process module as used in pharmaceut
 
 ## Export Formats
 
-- **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682). Holds the top level only; the export says so when the model has sub-processes
-- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in three attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation), `FPDEditor_Flow` (direction, kind and drawn line of a flow between systems) and `FPDEditor_NoSystem` (marks the process that holds the elements standing outside every system). A sub-process is written as a process of its own in the same hierarchy: its `refObj` names the process operator it details, the operator's `refProcess` names it, and the states of the outer level it uses stand in it as copies whose `refObj` names the state they show. On import such a process becomes the block of its operator again and the copies become the states themselves, whether the file was written here, by the FPD plugin or by the reference mapper. A model exported and imported again is unchanged, drawing included. A state can refer to one state of another system only, so a flow between two systems whose states both already refer elsewhere is left out; the export says so (CLI output, a notice in the web app and in VS Code, the `X-FPD-Warnings` response header of the backend). Import is supported as well; characteristics are not imported yet, and the import says what it left out
+- **VDI 3682 XML** — Compatible with [HSU Hamburg FPD_Schema.xsd](https://github.com/hsu-aut/IndustrialStandard-XSD-VDI3682). Characteristics are not written; the export says so. Holds the top level only; the export says so when the model has sub-processes
+- **AutomationML** — CAEX 3.0 with the [VDI_FPD domain library](https://github.com/hsu-aut/aml-graphical-description-languages) (Nabizada, Drath et al.), readable by the AutomationML Editor and its FPD plugin. Carries the drawing (positions, ports, waypoints); each system is a process in an InstanceHierarchy of its own, and a flow between two systems is written as `refObj` between the two states. What the library has no place for is kept in three attributes of our own, which other tools ignore: `FPDEditor_Placement` (a state's `@boundary…` annotation), `FPDEditor_Flow` (direction, kind and drawn line of a flow between systems) and `FPDEditor_NoSystem` (marks the process that holds the elements standing outside every system). A sub-process is written as a process of its own in the same hierarchy: its `refObj` names the process operator it details, the operator's `refProcess` names it, and the states of the outer level it uses stand in it as copies whose `refObj` names the state they show. On import such a process becomes the block of its operator again and the copies become the states themselves, whether the file was written here, by the FPD plugin or by the reference mapper. A model exported and imported again is unchanged, drawing included. A state can refer to one state of another system only, so a flow between two systems whose states both already refer elsewhere is left out; the export says so (CLI output, a notice in the web app and in VS Code, the `X-FPD-Warnings` response header of the backend). Characteristics are written as attributes of the library type `FPD_Characteristic` and read again; their unique ids are written anew on export, like those of the elements. Import is supported as well, and it says what it left out
 - **PDF** — Document export with diagram rendering. From the CLI and VS Code: one page per level, the process first and then each sub-process. From the web app: the level that is shown
 - **SVG** — Scalable vector graphic of the diagram: the level that is shown in the web app, the top level from the CLI and VS Code (`fpd render --level <operator>` draws one sub-process)
 - **PNG** — Raster image of the level that is shown

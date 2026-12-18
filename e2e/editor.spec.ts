@@ -42,7 +42,7 @@ async function waitForEditor(page: import('@playwright/test').Page) {
 }
 
 // ---------------------------------------------------------------------------
-// Tests — each gets a fresh page, serial execution to avoid port contention
+// Tests. Each gets a fresh page; they run one after the other.
 // ---------------------------------------------------------------------------
 
 test.describe.configure({ mode: 'serial' });
@@ -138,17 +138,17 @@ test('importing an FPD file populates editor and diagram', async ({ page }) => {
 
 // ---- 5. Undo / Redo ----
 
+/** The text in the editor, as the autosave stored it. */
+async function savedText(page: import('@playwright/test').Page): Promise<string> {
+    return (await page.evaluate(() => localStorage.getItem('fpd-editor.document'))) ?? '';
+}
+
 test('undo button becomes enabled after editing', async ({ page }) => {
-    // Initially undo should be disabled
     const undoButton = page.locator('button[aria-label="Undo"]');
     await expect(undoButton).toBeDisabled();
 
-    // Type something to create a history entry
     await setEditorContent(page, FPD_SOURCE);
-    // Wait for debounce + history push
-    await page.waitForTimeout(1500);
 
-    // Undo should now be enabled
     await expect(undoButton).toBeEnabled({ timeout: 5_000 });
 });
 
@@ -156,17 +156,60 @@ test('redo works after undo', async ({ page }) => {
     const undoButton = page.locator('button[aria-label="Undo"]');
     const redoButton = page.locator('button[aria-label="Redo"]');
 
-    // Type content to create history
     await setEditorContent(page, FPD_SOURCE);
-    await page.waitForTimeout(1500);
+    await expect(undoButton).toBeEnabled({ timeout: 5_000 });
 
-    // Undo — redo should become enabled
     await undoButton.click();
     await expect(redoButton).toBeEnabled({ timeout: 5_000 });
 
-    // Redo — redo should become disabled again
     await redoButton.click();
     await expect(redoButton).toBeDisabled({ timeout: 5_000 });
+});
+
+test('undo takes back everything that was typed, and an import in one step', async ({ page }) => {
+    const undoButton = page.locator('button[aria-label="Undo"]');
+    const redoButton = page.locator('button[aria-label="Redo"]');
+    const editor = page.locator('.monaco-editor').first();
+    const example = 'FLEXCELERATE DosingModule_v01';
+    await expect(editor).toContainText(example);
+    await expect.poll(() => savedText(page)).toContain(example);
+    const initial = await savedText(page);
+
+    // Far more than a handful of keystrokes.
+    await setEditorContent(page, FPD_SOURCE);
+    await expect(editor).not.toContainText(example);
+    await expect(editor).toContainText('E2E Test');
+
+    const [fileChooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.locator('button[aria-label="Import FPD or XML file"]').click(),
+    ]);
+    await fileChooser.setFiles({
+        name: 'other.fpd',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('@startfpd\nproduct X1 "Imported"\n@endfpd'),
+    });
+    await expect(editor).toContainText('Imported');
+    await expect(editor).not.toContainText('E2E Test');
+
+    // One step back: the text as it was typed.
+    await undoButton.click();
+    await expect(editor).toContainText('E2E Test');
+    await expect(editor).not.toContainText('Imported');
+
+    // All the way back: the example the page started with, and the diagram follows.
+    for (let step = 0; step < 500 && (await undoButton.isEnabled()); step++) {
+        await undoButton.click();
+    }
+    await expect(undoButton).toBeDisabled();
+    await expect.poll(() => savedText(page)).toBe(initial);
+    await expect(page.locator('[data-element-id="P12"]').first()).toBeAttached();
+
+    // And forward again to the imported text.
+    for (let step = 0; step < 500 && (await redoButton.isEnabled()); step++) {
+        await redoButton.click();
+    }
+    await expect.poll(() => savedText(page)).toContain('product X1 "Imported"');
 });
 
 // ---- 6. Diagram element interaction ----
@@ -221,18 +264,66 @@ test('document survives a page reload', async ({ page }) => {
     await expect(page.locator('.monaco-editor')).toContainText('E2E Test');
 });
 
-// ---- 9. Validation warnings ----
+// ---- 9. Errors and warnings ----
 
-test('semantic validation problems show a warning panel', async ({ page }) => {
-    // Flow referencing an undeclared element is a validation warning.
+test('problems are listed with their line and underlined in the editor', async ({ page }) => {
     await setEditorContent(
         page,
-        '@startfpd\nproduct p1 "Raw"\nprocess_operator po1 "Cut"\np1 --> po1\np1 --> ghost\n@endfpd',
+        '@startfpd\nproduct p1 "Raw"\nproduct p2 "Spare"\nprocess_operator po1 "Cut"\np1 --> po1\np1 --> ghost\n@endfpd',
     );
 
-    await expect(page.locator('.error-panel--warning, .error-panel').first()).toBeVisible({
-        timeout: 15_000,
+    // A flow to an element that is not declared is an error, a state that
+    // nothing is connected to a warning.
+    await expect(page.locator('.error-panel:not(.error-panel--warning) li')).toHaveText([
+        "Line 6: Element 'ghost' is not defined",
+    ]);
+    await expect(page.locator('.error-panel--warning li')).toHaveText([/^Line 3: .*'p2'/]);
+    await expect(page.locator('.toolbar__status--error')).toBeVisible();
+
+    await expect(page.locator('.monaco-editor .squiggly-error')).toHaveCount(1);
+    await expect(page.locator('.monaco-editor .squiggly-warning')).toHaveCount(1);
+});
+
+// ---- Content Security Policy ----
+
+test('the page works within its Content-Security-Policy', async ({ page }) => {
+    const violations: string[] = [];
+    page.on('console', (message) => {
+        if (/Content[- ]Security[- ]Policy/i.test(message.text())) violations.push(message.text());
     });
+    await page.addInitScript(() => {
+        document.addEventListener('securitypolicyviolation', (e) => {
+            console.error(`Content-Security-Policy: ${e.violatedDirective} ${e.blockedURI}`);
+        });
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    await waitForEditor(page);
+
+    await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
+        'content',
+        /default-src 'none'/,
+    );
+
+    // Typing uses the editor with its worker, styles and font; the exports
+    // use blob and data URLs.
+    await setEditorContent(page, FPD_SOURCE);
+    await waitForDiagram(page);
+    for (const [label, extension] of [
+        ['PDF', '.pdf'],
+        ['SVG', '.svg'],
+        ['PNG', '.png'],
+        ['XML', '.xml'],
+    ]) {
+        await page.locator('button[aria-label="Export diagram"]').click();
+        const [download] = await Promise.all([
+            page.waitForEvent('download', { timeout: 10_000 }),
+            page.locator(`li[role="menuitem"] >> text=${label}`).click(),
+        ]);
+        expect(download.suggestedFilename()).toBe(`E2E Test${extension}`);
+    }
+    await expect(page.locator('.toast')).toHaveCount(0);
+
+    expect(violations).toEqual([]);
 });
 
 // ---- 10. AutomationML round trip ----
@@ -338,7 +429,7 @@ test('a model survives AutomationML export and import, twice', async ({ page }) 
 // ---- 11. AutomationML: what was left out is said ----
 
 test('AutomationML import and export say what they left out', async ({ page }) => {
-    // A file with characteristics, which the text does not hold.
+    // A file with links to elements outside the process description.
     const decomposed = readFileSync(
         'packages/core/src/aml/__tests__/fixtures/Showcase-A-WaermetauscherMitRegelung.aml',
     );
@@ -350,12 +441,14 @@ test('AutomationML import and export say what they left out', async ({ page }) =
         await fileChooser.setFiles({ name, mimeType: 'text/plain', buffer });
         await waitForDiagram(page);
     };
-    const note = page.getByText('Characteristics are not supported yet');
+    const note = page.getByText('link(s) to elements outside the process description');
 
     await importThroughToolbar('showcase.aml', decomposed);
     await expect(page.locator('.error-panel--warning')).toContainText(
-        'Characteristics are not supported yet',
+        '2 link(s) to elements outside the process description were not imported',
     );
+    // Its characteristics are taken over into the text.
+    await expect(page.locator('.monaco-editor').first()).toContainText('characteristic');
 
     // Four flows between two systems: the fourth has no place in AutomationML.
     const crossed = Buffer.from(

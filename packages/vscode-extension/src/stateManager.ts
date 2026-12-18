@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { FpdService, ParseResult, renderSvg } from '@fpd-editor/core';
+import { errorsOf, FpdService, ParseResult, renderSvg, warningsOf } from '@fpd-editor/core';
 import type { DiagramLayout, LevelStep, ProcessModel } from '@fpd-editor/core';
 
 /**
@@ -9,6 +9,7 @@ import type { DiagramLayout, LevelStep, ProcessModel } from '@fpd-editor/core';
 export interface StateSnapshot {
     /** The drawing of the level that is shown. */
     svg: string;
+    /** Errors and warnings of the text as lines to show, `Line 3: …`. */
     errors: string[];
     warnings: string[];
     version: number;
@@ -22,10 +23,9 @@ export interface StateSnapshot {
 }
 
 /**
- * StateManager — Single Source of Truth for diagram state.
- *
- * Parses FPD text via the TypeScript core engine (no backend server needed)
- * and notifies all listeners (webview, diagnostics) on change.
+ * The one place that holds what the preview shows: the parsed text, the level
+ * that is open and its drawing. Listeners (the preview panel) hear of every
+ * change.
  */
 export class StateManager {
     private svg = '';
@@ -109,10 +109,7 @@ export class StateManager {
         return this.fpdService;
     }
 
-    /**
-     * Parse FPD text and update state.
-     * Uses the TypeScript core engine directly — no HTTP needed.
-     */
+    /** Parse FPD text and update state. */
     async loadFromText(text: string): Promise<void> {
         if (!text.trim()) {
             this.model = null;
@@ -127,23 +124,23 @@ export class StateManager {
         }
 
         try {
-            // The core parser is non-throwing: syntax/semantic problems are
-            // collected on the model rather than raised. Read them explicitly so
-            // they actually reach the preview (previously the diagram rendered
-            // silently and errors were never surfaced).
+            // The parser does not throw: it collects what is wrong with the text
+            // on the model and still returns what it could read. Both go to the
+            // preview, the drawing and the findings.
             const { model, diagram } = this.fpdService.parse(text);
             this.model = model;
             this.diagram = diagram;
             this.renderLevel();
-            this.errors = [...model.errors];
-            this.warnings = [...model.warnings];
+            this.errors = errorsOf(model);
+            this.warnings = warningsOf(model);
             this.version++;
             this.notify();
             if (this.errors.length > 0) {
                 this.outputChannel.appendLine(`Parse errors:\n  ${this.errors.join('\n  ')}`);
             }
         } catch (error) {
-            // Defensive: an unexpected renderer crash still surfaces something.
+            // Layout and rendering can throw. The preview then shows the message
+            // instead of a stale drawing.
             const msg = error instanceof Error ? error.message : String(error);
             this.model = null;
             this.diagram = null;
@@ -157,9 +154,6 @@ export class StateManager {
         }
     }
 
-    /**
-     * Parse FPD text and return the full parse result with model and diagram data.
-     */
     async parse(text: string): Promise<ParseResult> {
         return this.fpdService.parse(text);
     }

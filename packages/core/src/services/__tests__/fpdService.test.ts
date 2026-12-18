@@ -1,3 +1,4 @@
+import { errorsOf, warningsOf } from '../../models/diagnostic';
 import { describe, it, expect } from 'vitest';
 import { FpdService } from '../../fpdService';
 
@@ -33,7 +34,7 @@ describe('FpdService', () => {
             expect(model.technicalResources).toHaveLength(1);
             expect(model.flows).toHaveLength(2);
             expect(model.usages).toHaveLength(1);
-            expect(model.errors).toHaveLength(0);
+            expect(errorsOf(model)).toHaveLength(0);
 
             expect(diagram.elements.length).toBeGreaterThanOrEqual(4);
             expect(diagram.connections.length).toBeGreaterThanOrEqual(3);
@@ -60,13 +61,13 @@ describe('FpdService', () => {
                 '@endfpd',
             ].join('\n');
             const { model } = service.parse(src);
-            expect(model.warnings.length).toBeGreaterThan(0);
+            expect(warningsOf(model).length).toBeGreaterThan(0);
         });
 
         it('collects parser errors without throwing', () => {
             const src = '@startfpd\nfoobar baz\n@endfpd';
             const { model } = service.parse(src);
-            expect(model.errors.length).toBeGreaterThan(0);
+            expect(errorsOf(model).length).toBeGreaterThan(0);
         });
     });
 

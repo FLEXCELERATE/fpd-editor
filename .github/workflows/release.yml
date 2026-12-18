@@ -8,70 +8,85 @@ on:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
+# Every job asks for exactly what it needs. Actions are pinned to a commit, so
+# that a moved tag cannot change what runs with these permissions.
+permissions: {}
+
 jobs:
-    release:
+    # Opens or updates the "version packages" pull request while there are
+    # changesets on main. Merging that pull request is what bumps the version.
+    version:
         runs-on: ubuntu-latest
         permissions:
             contents: write
             pull-requests: write
-            # Marketplace Trusted Publishing exchanges a GitHub OIDC token.
-            id-token: write
-
         steps:
-            - uses: actions/checkout@v4
-              with:
-                  submodules: true
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-            - uses: pnpm/action-setup@v4
+            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
               with:
                   node-version: 22
                   cache: 'pnpm'
 
-            - run: pnpm install --frozen-lockfile
+            # Only the changesets CLI is needed here; no package script has to
+            # run in a job that can write to the repository.
+            - run: pnpm install --frozen-lockfile --ignore-scripts
 
-            - name: Build all packages
-              run: pnpm turbo build
-
-            - name: Create release PR or publish
-              id: changesets
-              uses: changesets/action@v1
+            - name: Create or update the version pull request
+              uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
               with:
                   title: 'chore: version packages'
                   commit: 'chore: version packages'
-                  publish: pnpm changeset tag
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-            # --- VS Code Extension: build & publish VSIX after a version bump ---
-            #
-            # Gate on whether this version has been released rather than on the
-            # changesets action's `published` output. That output only turns true
-            # when the action publishes to a registry, and every package here is
-            # private, so `changeset tag` has nothing to do and `published` is
-            # always false -- which silently disabled this whole path. The earlier
-            # `hasChangesets == 'false'` was true on every ordinary push instead,
-            # so it re-published the unchanged version and failed against the
-            # existing tag. Asking "is there already a tag for the version in
-            # package.json?" is true exactly once per bump and re-runnable.
+    # Builds the extension from the commit as it is on main and decides whether
+    # its version still has to be released. Runs with a read-only token and no
+    # secrets: this is the job that installs and runs every dependency.
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        outputs:
+            version: ${{ steps.gate.outputs.version }}
+            tagged: ${{ steps.gate.outputs.tagged }}
+            published: ${{ steps.gate.outputs.published }}
+            release: ${{ steps.gate.outputs.release }}
+            vsix: ${{ steps.vsix.outputs.vsix }}
+        steps:
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+              with:
+                  persist-credentials: false
+
+            # A version is released when it has no tag yet, or when the
+            # Marketplace does not serve it yet. The two halves of a release
+            # fail independently (the tag and GitHub release can exist with
+            # nothing published), so each is decided on its own state and can
+            # be re-driven alone. The version is read from the commit, in a job
+            # of its own: the version job above bumps package.json in its
+            # working copy before the version pull request is merged.
             - name: Decide whether to release
               id: gate
+              env:
+                  GH_TOKEN: ${{ github.token }}
               run: |
                   VERSION=$(node -e "console.log(require('./packages/vscode-extension/package.json').version)")
                   echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-                  if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1; then
+                  if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
                       TAGGED=true
                   else
                       TAGGED=false
                   fi
 
-                  # Ask the Marketplace what it actually serves. The two halves of
-                  # a release fail independently -- an expired VSCE_PAT leaves the
-                  # tag and GitHub release in place with nothing published -- so
-                  # each is gated on its own state and can be re-driven alone.
-                  LIVE=$(curl -sS -X POST                       'https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery'                       -H 'Content-Type: application/json'                       -H 'Accept: application/json;api-version=3.0-preview.1'                       -d '{"filters":[{"criteria":[{"filterType":7,"value":"FLEXCELERATE.fpd-vscode-extension"}]}],"flags":914}'                       | node -e "
+                  LIVE=$(curl -sS -X POST \
+                      'https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery' \
+                      -H 'Content-Type: application/json' \
+                      -H 'Accept: application/json;api-version=3.0-preview.1' \
+                      -d '{"filters":[{"criteria":[{"filterType":7,"value":"FLEXCELERATE.fpd-vscode-extension"}]}],"flags":914}' \
+                      | node -e "
                         let raw = '';
                         process.stdin.on('data', (c) => (raw += c));
                         process.stdin.on('end', () => {
@@ -94,36 +109,75 @@ jobs:
 
                   echo "version $VERSION | tagged=$TAGGED | marketplace=$LIVE" >> "$GITHUB_STEP_SUMMARY"
 
+            - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+              if: steps.gate.outputs.release == 'true'
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+              if: steps.gate.outputs.release == 'true'
+              with:
+                  node-version: 22
+                  cache: 'pnpm'
+
             - name: Build VSIX
               if: steps.gate.outputs.release == 'true'
               id: vsix
-              working-directory: packages/vscode-extension
               run: |
+                  pnpm install --frozen-lockfile
+                  pnpm turbo build
+                  cd packages/vscode-extension
                   pnpm run package
                   pnpm exec vsce package --no-dependencies --skip-license
-                  echo "vsix_path=$(ls *.vsix)" >> "$GITHUB_OUTPUT"
+                  echo "vsix=$(ls *.vsix)" >> "$GITHUB_OUTPUT"
+
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+              if: steps.gate.outputs.release == 'true'
+              with:
+                  name: vsix
+                  path: packages/vscode-extension/${{ steps.vsix.outputs.vsix }}
+                  if-no-files-found: error
+                  retention-days: 7
+
+    # Publishes the file the build job made. This job holds the rights to
+    # release and to publish, and runs no code of the repository or of its
+    # dependencies: only the two publishing tools, at fixed versions.
+    publish:
+        needs: build
+        if: needs.build.outputs.release == 'true'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+            # Marketplace Trusted Publishing exchanges a GitHub OIDC token.
+            id-token: write
+        steps:
+            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+              with:
+                  name: vsix
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+              with:
+                  node-version: 22
 
             - name: Create GitHub Release
-              if: steps.vsix.outputs.vsix_path && steps.gate.outputs.tagged == 'false'
-              uses: softprops/action-gh-release@v2
+              if: needs.build.outputs.tagged == 'false'
+              uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
               with:
-                  tag_name: v${{ steps.gate.outputs.version }}
-                  name: v${{ steps.gate.outputs.version }}
+                  tag_name: v${{ needs.build.outputs.version }}
+                  name: v${{ needs.build.outputs.version }}
+                  target_commitish: ${{ github.sha }}
                   generate_release_notes: true
-                  files: packages/vscode-extension/${{ steps.vsix.outputs.vsix_path }}
-              env:
-                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  files: ${{ needs.build.outputs.vsix }}
 
             # Trusted Publishing: the Marketplace trusts this workflow, so no
-            # PAT is stored. Uploads the VSIX built above (vsce >= 4.1.1, Node 22).
+            # token is stored (needs vsce >= 4.1.1 and Node 22).
             - name: Publish to VS Code Marketplace
-              if: steps.vsix.outputs.vsix_path && steps.gate.outputs.published == 'false'
-              working-directory: packages/vscode-extension
-              run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "${{ steps.vsix.outputs.vsix_path }}"
+              if: needs.build.outputs.published == 'false'
+              env:
+                  VSIX: ${{ needs.build.outputs.vsix }}
+              run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "$VSIX"
 
             - name: Publish to Open VSX Registry
-              if: steps.vsix.outputs.vsix_path && steps.gate.outputs.published == 'false' && env.OVSX_PAT != ''
-              working-directory: packages/vscode-extension
-              run: npx ovsx publish ${{ steps.vsix.outputs.vsix_path }} -p $OVSX_PAT
+              if: needs.build.outputs.published == 'false' && env.OVSX_PAT != ''
               env:
                   OVSX_PAT: ${{ secrets.OVSX_PAT }}
+                  VSIX: ${{ needs.build.outputs.vsix }}
+              run: npx --yes ovsx@1.5.0 publish "$VSIX" -p "$OVSX_PAT"

@@ -1,20 +1,20 @@
-/** Main toolbar with title, status, export and import controls. */
+/** Main toolbar with title, undo and redo, import, export and the parse status. */
 
 import { ExportMenu } from './ExportMenu';
 import { ImportButton } from './ImportButton';
 import { useEditorContext } from '../../context/EditorContext';
-import type { ProcessModel } from '../../types/fpd';
 
 interface ToolbarProps {
-    onImport: (source: string, model: ProcessModel, importWarnings: string[]) => void;
+    /** `importWarnings`: what the file held that could not be taken over. */
+    onImport: (source: string, importWarnings: string[]) => void;
     onUndo: () => void;
     onRedo: () => void;
     canUndo: boolean;
     canRedo: boolean;
     getSvgElement?: () => SVGSVGElement | null;
     processTitle?: string;
-    /** The sub-process the diagram shows, if not the top level. */
-    levelName?: string;
+    /** The process operator whose sub-process the diagram shows, if not the top level. */
+    levelId?: string;
 }
 
 export function Toolbar({
@@ -25,9 +25,9 @@ export function Toolbar({
     canRedo,
     getSvgElement,
     processTitle,
-    levelName,
+    levelId,
 }: ToolbarProps) {
-    const { loading, error } = useEditorContext();
+    const { loading, hasErrors } = useEditorContext();
 
     return (
         <nav className="toolbar" aria-label="FPD Editor toolbar">
@@ -55,7 +55,7 @@ export function Toolbar({
                 <ExportMenu
                     getSvgElement={getSvgElement}
                     processTitle={processTitle}
-                    levelName={levelName}
+                    levelId={levelId}
                 />
             </div>
             <div className="toolbar__spacer" />
@@ -65,7 +65,7 @@ export function Toolbar({
                     Parsing…
                 </span>
             )}
-            {error && !loading && (
+            {hasErrors && !loading && (
                 <span className="toolbar__status toolbar__status--error">⚠ Parse error</span>
             )}
         </nav>

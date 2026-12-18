@@ -1,12 +1,12 @@
 /**
  * Obstacle-aware orthogonal edge router.
  *
- * The previous router placed the bend of every edge at the midpoint between its
- * two ports without looking at what was in between, so an edge spanning several
- * ranks was drawn straight through every box on the way, and horizontal runs
- * landed inside a row of operators instead of in the gap between rows.
+ * Bending every edge halfway between its two ports ignores what lies in
+ * between: an edge spanning several ranks runs straight through every box on
+ * the way, and horizontal runs land inside a row of operators instead of in the
+ * gap between rows. Edges for which that plain route is blocked are routed here.
  *
- * This router searches a Hanan grid — the lines through every obstacle edge plus
+ * The router searches a Hanan grid — the lines through every obstacle edge plus
  * every port coordinate — for a shortest orthogonal path that crosses no
  * obstacle. Obstacles are the element boxes *and* the state label blocks, so a
  * connection is not drawn across a label either.
@@ -232,10 +232,10 @@ export function createRouterGrid(
  * Record that a connection runs along `points`, so later routes can be steered
  * away from overlapping or crossing it.
  *
- * Called for every accepted route, including the plain ones that never went
- * through the search. Without that the router would only know about the edges it
- * routed itself — barely half of them on a real diagram — and would happily lay
- * new lines across the rest.
+ * Called for every accepted route, including the plain ones that never go
+ * through the search. Otherwise the router knows only the edges it routed
+ * itself — barely half of them on a real diagram — and lays new lines across
+ * the rest.
  */
 export function markPathOccupancy(grid: RouterGrid, points: Point[]): void {
     const { xAxis, yAxis, useH, useV, nodeH, nodeV } = grid;
