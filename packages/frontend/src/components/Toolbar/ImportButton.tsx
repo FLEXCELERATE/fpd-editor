@@ -1,13 +1,12 @@
-/** Button that triggers file import for FPD text, VDI 3682 XML or AutomationML files. */
+/** Button that imports an FPD text, VDI 3682 XML or AutomationML file. */
 
 import { useCallback, useRef, useState } from 'react';
-import { importFile } from '../../services/api';
-import type { ProcessModel } from '../../types/fpd';
+import { fpdService } from '../../services/fpdService';
 import { showToast } from '../Toast/Toast';
 
 interface ImportButtonProps {
     /** `importWarnings`: what the file held that could not be taken over. */
-    onImport: (source: string, model: ProcessModel, importWarnings: string[]) => void;
+    onImport: (source: string, importWarnings: string[]) => void;
     disabled?: boolean;
 }
 
@@ -29,14 +28,13 @@ export function ImportButton({ onImport, disabled }: ImportButtonProps) {
             setImporting(true);
             try {
                 const content = await file.text();
-                const response = await importFile(content, file.name);
-                onImport(response.source, response.model, response.importWarnings);
+                const { source, importWarnings } = fpdService.importFile(content, file.name);
+                onImport(source, importWarnings);
             } catch (err) {
-                const message = err instanceof Error ? err.message : 'Import failed';
-                showToast(message);
+                showToast(err instanceof Error ? err.message : 'Import failed');
             } finally {
                 setImporting(false);
-                // Reset input so the same file can be re-imported
+                // Without this, choosing the same file again would not fire a change.
                 if (inputRef.current) {
                     inputRef.current.value = '';
                 }

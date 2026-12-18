@@ -1,9 +1,9 @@
-/** Hook that parses FPD source text via the in-browser core engine, debounced. */
+/** Hook that parses the FPD text a short while after it stops changing. */
 
 import { useEffect, useMemo, useState } from 'react';
-import { FpdService, renderSvg as renderDiagramSvg } from '@fpd-editor/core';
-import type { LevelStep, ProcessModel as CoreModel } from '@fpd-editor/core';
-import type { ProcessModel } from '../types/fpd';
+import { renderSvg } from '@fpd-editor/core';
+import type { Diagnostic, LevelStep, ProcessModel } from '@fpd-editor/core';
+import { fpdService } from '../services/fpdService';
 
 interface UseFpdParserOptions {
     /** Debounce delay in milliseconds. Defaults to 150. */
@@ -21,37 +21,34 @@ interface UseFpdParserResult {
     svgContent: string | null;
     /**
      * The operators opened to reach the level that is shown, outermost first.
-     * Empty on the top level, and when the requested level does not exist (any
-     * more): then the top level is shown.
+     * Empty on the top level, and when the requested level does not exist: then
+     * the top level is shown.
      */
     levelPath: LevelStep[];
-    /** Newline-joined parse errors, or null. */
-    error: string | null;
-    /** Newline-joined validation warnings, or null. */
-    warnings: string | null;
+    /** Errors and warnings of the text as it was last parsed. */
+    diagnostics: Diagnostic[];
+    /** True from a change of the text until it has been parsed. */
     loading: boolean;
 }
 
-const service = new FpdService();
+const NO_DIAGNOSTICS: Diagnostic[] = [];
+const NO_LEVEL = { svgContent: null, levelPath: [] as LevelStep[] };
 
 /**
- * Parsing runs synchronously in the browser (no backend round-trip), so there
- * are no request races to guard against. The short debounce only avoids
- * re-running layout on every keystroke for large documents.
+ * Parsing is synchronous. The debounce only keeps the layout from being
+ * computed on every keystroke, which is felt in large documents.
  */
 export function useFpdParser(source: string, options?: UseFpdParserOptions): UseFpdParserResult {
     const debounceMs = options?.debounceMs ?? 150;
     const levelId = options?.levelId ?? null;
-    const [model, setModel] = useState<CoreModel | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [warnings, setWarnings] = useState<string | null>(null);
+    const [model, setModel] = useState<ProcessModel | null>(null);
+    const [diagnostics, setDiagnostics] = useState<Diagnostic[]>(NO_DIAGNOSTICS);
     const [loading, setLoading] = useState(false);
 
     useEffect(() => {
         if (!source.trim()) {
             setModel(null);
-            setError(null);
-            setWarnings(null);
+            setDiagnostics(NO_DIAGNOSTICS);
             setLoading(false);
             return;
         }
@@ -59,14 +56,17 @@ export function useFpdParser(source: string, options?: UseFpdParserOptions): Use
         setLoading(true);
         const timer = setTimeout(() => {
             try {
-                const { model: parsedModel } = service.parse(source);
+                const { model: parsedModel } = fpdService.parse(source);
                 setModel(parsedModel);
-                setError(parsedModel.errors.length > 0 ? parsedModel.errors.join('\n') : null);
-                setWarnings(
-                    parsedModel.warnings.length > 0 ? parsedModel.warnings.join('\n') : null,
-                );
+                setDiagnostics(parsedModel.diagnostics);
             } catch (err) {
-                setError(err instanceof Error ? err.message : 'Parse failed');
+                // The model of the last text that could be read stays on show.
+                setDiagnostics([
+                    {
+                        severity: 'error',
+                        message: err instanceof Error ? err.message : 'Parse failed',
+                    },
+                ]);
             } finally {
                 setLoading(false);
             }
@@ -75,28 +75,19 @@ export function useFpdParser(source: string, options?: UseFpdParserOptions): Use
         return () => clearTimeout(timer);
     }, [source, debounceMs]);
 
-    // The drawing follows the model and the level that is open. A level that
-    // the text no longer has falls back to the top level.
+    // The drawing follows the model and the level that is open. When the text
+    // does not have that level, the top level is shown.
     const { svgContent, levelPath } = useMemo(() => {
-        if (!model) {
-            return { svgContent: null, levelPath: [] as LevelStep[] };
-        }
+        if (!model) return NO_LEVEL;
         try {
-            const level = service.level(model, levelId) ?? service.level(model);
+            const level = fpdService.level(model, levelId) ?? fpdService.level(model);
             return level
-                ? { svgContent: renderDiagramSvg(level.diagram), levelPath: level.path }
-                : { svgContent: null, levelPath: [] as LevelStep[] };
+                ? { svgContent: renderSvg(level.diagram), levelPath: level.path }
+                : NO_LEVEL;
         } catch {
-            return { svgContent: null, levelPath: [] as LevelStep[] };
+            return NO_LEVEL;
         }
     }, [model, levelId]);
 
-    return {
-        model: model as ProcessModel | null,
-        svgContent,
-        levelPath,
-        error,
-        warnings,
-        loading,
-    };
+    return { model, svgContent, levelPath, diagnostics, loading };
 }

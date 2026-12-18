@@ -2,6 +2,18 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
+        <!--
+            Everything the app needs comes from its own origin; nothing is sent anywhere.
+            style-src 'unsafe-inline': the Monaco editor writes its theme and decorations
+            into style elements at run time. img-src data: is the favicon below, blob: the
+            SVG that the PNG export draws onto a canvas. connect-src is for the module
+            preload polyfill of the build. vite.config.ts relaxes script-src for the dev
+            server only.
+        -->
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+        />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <link
             rel="icon"

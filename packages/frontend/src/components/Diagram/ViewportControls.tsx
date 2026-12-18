@@ -5,11 +5,8 @@ import { memo } from 'react';
 interface ViewportControlsProps {
     /** Current zoom level (e.g., 1.0 for 100%) */
     zoom: number;
-    /** Callback to zoom in */
     onZoomIn: () => void;
-    /** Callback to zoom out */
     onZoomOut: () => void;
-    /** Callback to zoom to fit the entire diagram */
     onZoomToFit: () => void;
 }
 
@@ -19,7 +16,6 @@ export const ViewportControls = memo(function ViewportControls({
     onZoomOut,
     onZoomToFit,
 }: ViewportControlsProps) {
-    // Format zoom as percentage (e.g., 1.0 -> "100%")
     const zoomPercentage = Math.round(zoom * 100);
 
     return (

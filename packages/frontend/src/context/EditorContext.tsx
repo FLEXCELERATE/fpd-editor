@@ -1,11 +1,11 @@
 import { createContext, useContext, ReactNode } from 'react';
-import type { ProcessModel } from '../types/fpd';
 
 interface EditorContextValue {
     source: string;
-    model: ProcessModel | null;
+    /** True from a change of the text until it has been parsed. */
     loading: boolean;
-    error: string | null;
+    /** Whether the text, as last parsed, has errors. */
+    hasErrors: boolean;
 }
 
 const EditorContext = createContext<EditorContextValue | null>(null);
